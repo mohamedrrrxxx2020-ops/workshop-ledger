@@ -26,6 +26,13 @@ a{color:var(--pri);text-decoration:none}
 .btn.ok{background:var(--ok);border-color:transparent;color:#fff}
 .btn.bad{background:var(--bad-s);border-color:#fecaca;color:var(--bad)}
 .btn.ghost{background:transparent}
+.btn.amb{background:var(--amb);border-color:transparent;color:#fff}.btn.bad.big{background:#fff1f1}
+.acctbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 14px}
+.chip{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:14px;border:1px solid var(--line);background:#fff;cursor:pointer;font:inherit;min-height:44px}
+.chip.on{border-color:var(--pri);box-shadow:0 0 0 3px var(--pri-s)}
+.acct-title{margin:0 0 10px;font-size:1.1rem;color:var(--pri)}
+.t-amb .ic{background:var(--amb-s);color:var(--amb)}.t-amb .v{color:var(--amb)}
+.op-in{border-color:#fde68a}.op-in .hd{background:#fffbeb}
 .btn.wa{background:#25D366;border-color:transparent;color:#fff}.btn.wa:hover{background:#1fb457}
 .wa-prev{white-space:pre-wrap;font-family:inherit;background:#e7f9ee;border:1px solid #c7efd6;border-radius:14px;padding:14px;margin:0;font-size:.92rem;line-height:1.7;max-height:50vh;overflow:auto;direction:rtl}
 .btn.sm{min-height:34px;padding:5px 11px;border-radius:10px;font-size:.88rem}
@@ -129,6 +136,7 @@ tr.click{cursor:pointer}
   .fg{grid-template-columns:1fr}
   .g3.k3{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.k3 .kpi{padding:10px}.k3 .kpi .ic{width:30px;height:30px;border-radius:9px;margin-bottom:6px}.k3 .kpi .ic svg{width:17px;height:17px}.k3 .kpi .go{font-size:.68rem;margin-top:3px}.k3 .kpi .v{font-size:1.05rem}.k3 .kpi .l{font-size:.75rem}.k3 .kpi .s{display:none}
   .acts{display:grid;grid-template-columns:1fr 1fr}.acts .btn:first-child,.acts .btn.wa{grid-column:1/-1}
+  .acts4 .btn:first-child{grid-column:auto}.acts4 .btn.big{font-size:.92rem;padding:10px 6px}
   .filters>.row .row{display:contents}.filters>.row{gap:6px}.acts .btn.big{font-size:.95rem;padding:10px}
   .ov{padding:0;align-items:flex-end}.md{border-radius:20px 20px 0 0;max-height:94vh}
   .md .mf .btn{flex:1}

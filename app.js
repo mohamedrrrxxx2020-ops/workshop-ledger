@@ -79,18 +79,35 @@ const me = () => D && D.me; const isMgr = () => me() && me().role === 'manager';
 const can = w => isMgr() || (me() && (w === 'edit' ? me().can_edit !== false : w === 'delete' ? !!me().can_delete : w === 'reports' ? me().can_reports !== false : true));
 const uname = id => (USERS.get(id) || {}).name || '—';
 async function load() { D = await api('GET', '/api/data'); compute(); }
+let ACC = new Map(), ATYPES = new Map();
+const acctName = a => a ? ((ATYPES.get(a) || {}).name || 'حساب') : 'الشغل';
+const oDir = o => o.dir || 'out', pDir = p => p.dir || 'in';
+const newStat = last => ({ work: 0, took: 0, paid: 0, paidOut: 0, bal: 0, last: last || '', ops: [], pays: [], credit: 0 });
+function stat(cid, a) { let m = ACC.get(cid); if (!m) { m = new Map(); ACC.set(cid, m); } let x = m.get(a || 0); if (!x) { x = newStat(); m.set(a || 0, x); } return x; }
+const custAccts = cid => [...(ACC.get(cid) || new Map()).keys()].filter(a => a === 0 || stat(cid, a).ops.length || stat(cid, a).pays.length).sort((x, y) => x - y);
+const custDue = cid => custAccts(cid).reduce((t, a) => t + Math.max(stat(cid, a).bal, 0), 0);
+// عميل «متعدد الحسابات»: عنده حساب غير الشغل، أو حاجات اتاخدت منه، أو دفعات اتدفعتله
+const isMulti = cid => custAccts(cid).length > 1 || stat(cid, 0).took > 0 || stat(cid, 0).paidOut > 0;
 function compute() {
-  CUST = new Map(); S = new Map(); OPV = new Map(); USERS = new Map(D.users.map(u => [u.id, u]));
-  for (const c of D.customers) if (!c.deleted) { CUST.set(c.id, c); S.set(c.id, { work: 0, paid: 0, bal: 0, last: c.created_at ? c.created_at.slice(0, 10) : '', ops: [], pays: [], credit: 0 }); }
-  const ops = D.ops.filter(o => !o.deleted && S.has(o.customer)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
-  const pays = D.payments.filter(p => !p.deleted && S.has(p.customer)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
-  for (const o of ops) { const s = S.get(o.customer); s.ops.push(o); s.work += o.total; if (o.date > s.last) s.last = o.date; OPV.set(o.id, { paid: 0, rem: o.total }); }
+  CUST = new Map(); S = new Map(); OPV = new Map(); ACC = new Map(); USERS = new Map(D.users.map(u => [u.id, u])); ATYPES = new Map((D.acct_types || []).map(t => [t.id, t]));
+  for (const c of D.customers) if (!c.deleted) { CUST.set(c.id, c); ACC.set(c.id, new Map([[0, newStat(c.created_at ? c.created_at.slice(0, 10) : '')]])); }
+  const ops = D.ops.filter(o => !o.deleted && CUST.has(o.customer)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  const pays = D.payments.filter(p => !p.deleted && CUST.has(p.customer)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  for (const o of ops) { const x = stat(o.customer, o.acct); x.ops.push(o); if (oDir(o) === 'in') x.took += o.total; else x.work += o.total; if (o.date > x.last) x.last = o.date; OPV.set(o.id, { paid: 0, rem: o.total }); }
   const unl = new Map();
-  for (const p of pays) { const s = S.get(p.customer); s.pays.push(p); s.paid += p.amount; if (p.date > s.last) s.last = p.date; if (p.op && OPV.has(p.op)) { const v = OPV.get(p.op); v.paid += p.amount; v.rem -= p.amount; } else unl.set(p.customer, (unl.get(p.customer) || 0) + p.amount); }
-  for (const [cid, s] of S) { let u = unl.get(cid) || 0; for (const o of s.ops) { const v = OPV.get(o.id); const t = Math.min(Math.max(v.rem, 0), u); v.paid += t; v.rem -= t; u -= t; } s.credit = u; s.bal = s.work - s.paid; }
+  for (const p of pays) { const x = stat(p.customer, p.acct); x.pays.push(p); if (pDir(p) === 'out') x.paidOut += p.amount; else x.paid += p.amount; if (p.date > x.last) x.last = p.date;
+    if (p.op && OPV.has(p.op)) { const v = OPV.get(p.op); v.paid += p.amount; v.rem -= p.amount; } else { const k = p.customer + '|' + (p.acct || 0) + '|' + pDir(p); unl.set(k, (unl.get(k) || 0) + p.amount); } }
+  for (const [cid, m] of ACC) for (const [a, x] of m) {
+    for (const d of ['in', 'out']) { let u = unl.get(cid + '|' + a + '|' + d) || 0; for (const o of x.ops) { if ((oDir(o) === 'out') !== (d === 'in')) continue; const v = OPV.get(o.id); const t = Math.min(Math.max(v.rem, 0), u); v.paid += t; v.rem -= t; u -= t; } if (d === 'in') x.credit = u; }
+    x.bal = x.work - x.took - x.paid + x.paidOut;
+  }
+  for (const cid of CUST.keys()) S.set(cid, stat(cid, 0));
   TOT = { customers: CUST.size, work: 0, paid: 0, due: 0, credit: 0, debtors: 0 };
-  for (const s of S.values()) { TOT.work += s.work; TOT.paid += s.paid; if (s.bal > 0) { TOT.due += s.bal; TOT.debtors++; } else TOT.credit -= s.bal; }
+  for (const [cid, m] of ACC) { let d = 0; for (const x of m.values()) { TOT.work += x.work; TOT.paid += x.paid; if (x.bal > 0) d += x.bal; else TOT.credit -= x.bal; } TOT.due += d; if (d > 0) TOT.debtors++; }
 }
+// اسم العميل + الحساب والاتجاه (للعملاء متعددي الحسابات بس)
+const sg = o => oDir(o) === 'in' ? -1 : 1;
+const custLbl = (x, isPay) => CUST.get(x.customer).name + ((x.acct || 0) ? ' — ' + acctName(x.acct) : '') + (isPay ? (pDir(x) === 'out' ? ' (دفعتله)' : '') : (oDir(x) === 'in' ? ' (أخدت منه)' : ''));
 const itemsText = o => o.items.map(i => i.desc + (i.qty !== 1 ? ' ×' + i.qty : '')).join('، ');
 const balBadge = b => b > 0 ? h('span', { class: 'badge b-bad' }, 'عليه ', M(b)) : b < 0 ? h('span', { class: 'badge b-ok' }, 'له ', M(-b)) : h('span', { class: 'badge b-mut' }, 'خالص');
 
@@ -150,24 +167,32 @@ function opPayments(o) {   // الدفعات اللي على العملية بت
 }
 function invoiceText(o) {
   const c = CUST.get(o.customer); const st = D.settings || {}; const x = opPayments(o);
-  const L = ['*' + (st.company || 'الورشة') + '*', 'فاتورة رقم ' + o.no + ' — بتاريخ ' + dshow(o.date), 'العميل: ' + c.name, LINE];
+  const IN = oDir(o) === 'in';
+  const L = ['*' + (st.company || 'الورشة') + '*', (IN ? 'استلام منك رقم ' : 'فاتورة رقم ') + o.no + ' — بتاريخ ' + dshow(o.date) + (o.acct ? ' — حساب ' + acctName(o.acct) : ''), 'العميل: ' + c.name, LINE];
   o.items.forEach(i => L.push('• ' + i.desc + (i.qty !== 1 ? ' (' + i.qty + ' × ' + fm(i.price) + ')' : '') + ' = ' + fm(i.total)));
   L.push(LINE, '*الإجمالي: ' + fm(o.total) + ' ج.م*');
-  if (x.linked.length || x.fromAcc) { L.push('المدفوع: ' + fm(x.paid)); x.linked.forEach(p => L.push('   ' + dshow(p.date) + ' : ' + fm(p.amount) + ' (' + payLabel(p) + ')')); if (x.fromAcc) L.push('   من دفعات على الحساب: ' + fm(x.fromAcc)); }
-  L.push(x.rem > 0 ? '*الباقي: ' + fm(x.rem) + ' ج.م*' : '*الفاتورة مدفوعة بالكامل ✅*');
+  if (x.linked.length || x.fromAcc) { L.push((IN ? 'دفعنالك: ' : 'المدفوع: ') + fm(x.paid)); x.linked.forEach(p => L.push('   ' + dshow(p.date) + ' : ' + fm(p.amount) + ' (' + payLabel(p) + ')')); if (x.fromAcc) L.push('   من دفعات على الحساب: ' + fm(x.fromAcc)); }
+  L.push(x.rem > 0 ? (IN ? '*الباقي ليك: ' : '*الباقي: ') + fm(x.rem) + ' ج.م*' : '*الفاتورة مدفوعة بالكامل ✅*');
   if (o.notes) L.push('ملاحظات: ' + o.notes);
-  const s = S.get(c.id); if (s.bal !== x.rem) L.push(LINE, 'إجمالي الباقي على حسابك كله: ' + fm(Math.max(s.bal, 0)) + ' ج.م');
+  const s = stat(c.id, o.acct || 0); if (!IN && s.bal !== x.rem && s.bal > 0) L.push(LINE, 'إجمالي الباقي على حسابك' + (o.acct ? ' (' + acctName(o.acct) + ')' : '') + ': ' + fm(s.bal) + ' ج.م');
   if (st.phone) L.push('', 'للاستفسار: ' + st.phone);
   return L.join('\n');
 }
-function statementText(cid) {
-  const c = CUST.get(cid); const s = S.get(cid); const st = D.settings || {};
-  const L = ['*' + (st.company || 'الورشة') + '*', '*كشف حساب: ' + c.name + '*', 'حتى ' + dshow(today()), LINE, '🔧 الشغل والحاجات اللي اتاخدت:'];
-  if (!s.ops.length) L.push('لا يوجد');
-  s.ops.forEach(o => { L.push('*' + dshow(o.date) + '* — عملية ' + o.no + ' = ' + fm(o.total)); o.items.forEach(i => L.push('   • ' + i.desc + (i.qty !== 1 ? ' ×' + i.qty : '') + ' : ' + fm(i.total))); });
-  L.push(LINE, '💵 الدفعات:'); if (!s.pays.length) L.push('لا يوجد');
-  s.pays.forEach(p => L.push('*' + dshow(p.date) + '* — ' + fm(p.amount) + ' (' + payLabel(p) + ')' + (p.notes ? ' — ' + p.notes : '')));
-  L.push(LINE, 'إجمالي الشغل: ' + fm(s.work) + ' ج.م', 'إجمالي المدفوع: ' + fm(s.paid) + ' ج.م', s.bal > 0 ? '*الباقي عليك: ' + fm(s.bal) + ' ج.م*' : s.bal < 0 ? '*ليك عندنا: ' + fm(-s.bal) + ' ج.م*' : '*الحساب خالص ✅*');
+function statementText(cid, acct) {
+  acct = acct || 0; const c = CUST.get(cid); const s = stat(cid, acct); const st = D.settings || {}; const multi = isMulti(cid) || acct !== 0;
+  const L = ['*' + (st.company || 'الورشة') + '*', '*كشف حساب: ' + c.name + (multi ? ' — ' + acctName(acct) : '') + '*', 'حتى ' + dshow(today()), LINE];
+  const outs = s.ops.filter(o => oDir(o) === 'out'), ins = s.ops.filter(o => oDir(o) === 'in'), pin = s.pays.filter(p => pDir(p) === 'in'), pout = s.pays.filter(p => pDir(p) === 'out');
+  const opLines = list => { if (!list.length) L.push('لا يوجد'); list.forEach(o => { L.push('*' + dshow(o.date) + '* — عملية ' + o.no + ' = ' + fm(o.total)); o.items.forEach(i => L.push('   • ' + i.desc + (i.qty !== 1 ? ' ×' + i.qty : '') + ' : ' + fm(i.total))); }); };
+  const payLines = list => { if (!list.length) L.push('لا يوجد'); list.forEach(p => L.push('*' + dshow(p.date) + '* — ' + fm(p.amount) + ' (' + payLabel(p) + ')' + (p.notes ? ' — ' + p.notes : ''))); };
+  if (!multi) { L.push('🔧 الشغل والحاجات اللي اتاخدت:'); opLines(outs); L.push(LINE, '💵 الدفعات:'); payLines(pin); L.push(LINE, 'إجمالي الشغل: ' + fm(s.work) + ' ج.م', 'إجمالي المدفوع: ' + fm(s.paid) + ' ج.م'); }
+  else {
+    if (outs.length) { L.push('🔧 اللي أخدته مننا:'); opLines(outs); L.push(LINE); }
+    if (ins.length) { L.push('📦 اللي أخدناه منك:'); opLines(ins); L.push(LINE); }
+    if (pin.length) { L.push('💵 دفعات منك:'); payLines(pin); L.push(LINE); }
+    if (pout.length) { L.push('💸 دفعات مننا ليك:'); payLines(pout); L.push(LINE); }
+    if (s.work) L.push('اللي أخدته مننا: ' + fm(s.work) + ' ج.م'); if (s.took) L.push('اللي أخدناه منك: ' + fm(s.took) + ' ج.م'); if (s.paid) L.push('دفعت لنا: ' + fm(s.paid) + ' ج.م'); if (s.paidOut) L.push('دفعنالك: ' + fm(s.paidOut) + ' ج.م');
+  }
+  L.push(s.bal > 0 ? '*الباقي عليك: ' + fm(s.bal) + ' ج.م*' : s.bal < 0 ? '*ليك عندنا: ' + fm(-s.bal) + ' ج.م*' : '*الحساب خالص ✅*');
   if (st.phone) L.push('', 'للاستفسار: ' + st.phone);
   return L.join('\n');
 }
@@ -188,9 +213,9 @@ function invoiceDlg(o) {
   const m = modal({ title: 'فاتورة رقم ' + o.no, body: [waPrev(txt), c.phone ? null : h('p', { class: 'small mut' }, 'العميل مالوش رقم متسجل، الواتساب هيفتح وتختار انت الشخص.')],
     foot: [h('button', { class: 'btn wa big', onclick: () => { openWa(c.phone, txt); m.close(); } }, ic('wa'), 'إرسال واتساب'), h('button', { class: 'btn', onclick: () => { m.close(); printInvoice(o); } }, ic('print'), 'طباعة'), h('button', { class: 'btn', onclick: () => { m.close(); printInvoice(o, true); } }, 'PDF')] });
 }
-function statementWaDlg(cid) {
-  const c = CUST.get(cid); const txt = statementText(cid);
-  const m = modal({ title: 'كشف حساب ' + c.name, body: [waPrev(txt), c.phone ? null : h('p', { class: 'small mut' }, 'العميل مالوش رقم متسجل، الواتساب هيفتح وتختار انت الشخص.')],
+function statementWaDlg(cid, acct) {
+  const c = CUST.get(cid); const txt = statementText(cid, acct);
+  const m = modal({ title: 'كشف حساب ' + c.name + (acct ? ' — ' + acctName(acct) : ''), body: [waPrev(txt), c.phone ? null : h('p', { class: 'small mut' }, 'العميل مالوش رقم متسجل، الواتساب هيفتح وتختار انت الشخص.')],
     foot: [h('button', { class: 'btn wa big', onclick: () => { openWa(c.phone, txt); m.close(); } }, ic('wa'), 'إرسال واتساب'), h('button', { class: 'btn', onclick: async () => { try { await navigator.clipboard.writeText(txt); toast('اتنسخ', 'ok'); } catch (e) { toast('مقدرتش أنسخ', 'err'); } } }, 'نسخ النص')] });
 }
 // ================= النوافذ: عميل / عملية / دفعة =================
@@ -213,7 +238,13 @@ function custPicker() {
   i.addEventListener('input', () => { const c = find(); hint.textContent = !i.value.trim() ? '' : c ? '✔ ' + c.name + ' — ' + (S.get(c.id).bal > 0 ? 'عليه ' + fm(S.get(c.id).bal) : 'مفيش عليه حاجة') : '＋ هيتضاف عميل جديد باسم «' + i.value.trim() + '»'; hint.style.color = c ? 'var(--ok)' : 'var(--pri)'; });
   return { el: h('div', {}, i, list, hint), input: i, async get() { const c = find(); if (c) return c.id; const v = i.value.trim(); if (!v) throw new Error('اختار العميل'); const r = await api('POST', '/api/customers', { name: v }); return r.id; } };
 }
-function opDlg(cid, op) {
+const acctOpts = (cur) => [h('option', { value: '0' }, 'الشغل')].concat([...ATYPES.values()].filter(t => t.active !== false || t.id === cur).map(t => h('option', { value: String(t.id) }, t.name)));
+function opDlg(cid, op, opts) {
+  opts = opts || {}; const gen = !!(op ? ((op.acct || 0) || oDir(op) === 'in' || isMulti(op.customer)) : (opts.gen || (cid && isMulti(cid))));
+  const acctSel = h('select', {}, acctOpts(op ? op.acct || 0 : opts.acct || 0)); acctSel.value = String(op ? op.acct || 0 : opts.acct || 0);
+  const dirSel = h('select', {}, h('option', { value: 'out' }, 'هو أخد مني (عليه)'), h('option', { value: 'in' }, 'أنا أخدت منه (ليه)')); dirSel.value = op ? oDir(op) : (opts.dir || 'out');
+  const paidLbl = h('span', { class: 'mut small' }, 'دفع كام دلوقتي؟ (اختياري)'); dirSel.addEventListener('change', () => { paidLbl.textContent = dirSel.value === 'in' ? 'دفعتله كام دلوقتي؟ (اختياري)' : 'دفع كام دلوقتي؟ (اختياري)'; });
+  if (dirSel.value === 'in') paidLbl.textContent = 'دفعتله كام دلوقتي؟ (اختياري)';
   const pick = !cid && !op ? custPicker() : null; const c = CUST.get(op ? op.customer : cid);
   const rowsBox = h('div', { class: 'irows' }); const totEl = h('b', {}, '0'); const remEl = h('b', {}, '0');
   const date = inp({ type: 'date', value: op ? op.date : today(), max: '2100-12-31' }); const notes = h('textarea', { value: op ? op.notes : '', placeholder: 'اختياري' });
@@ -232,46 +263,51 @@ function opDlg(cid, op) {
   (op ? op.items : [null]).forEach(it => addRow(it)); paid.addEventListener('input', recalc);
   const body = h('div', {},
     pick ? fld('العميل', pick.el) : h('div', { class: 'row', style: { marginBottom: '10px' } }, h('span', { class: 'mut' }, 'العميل:'), h('b', {}, c ? c.name : '')),
-    h('div', { class: 'fg', style: { marginTop: '10px' } }, fld('التاريخ', date, { hint: op ? '' : '(تقدر تختار تاريخ قديم)' })),
+    h('div', { class: 'fg', style: { marginTop: '10px' } }, fld('التاريخ', date, { hint: op ? '' : '(تقدر تختار تاريخ قديم)' }), gen ? fld('الحساب', acctSel) : null, gen ? fld('مين أخد من مين؟', dirSel, { full: true }) : null),
     h('h4', { style: { margin: '16px 0 6px' } }, 'البنود — اكتب كل حاجة عملها أو أخدها'),
     rowsBox, h('button', { class: 'btn sm', type: 'button', style: { marginTop: '6px' }, onclick: () => addRow(null, true) }, ic('plus'), 'إضافة بند'),
-    h('div', { class: 'totbox' }, h('div', {}, h('span', { class: 'mut small' }, 'إجمالي العملية'), totEl), op ? h('div', {}, h('span', { class: 'mut small' }, 'مدفوع عليها'), h('b', {}, fm(lp))) : h('div', {}, h('span', { class: 'mut small' }, 'دفع كام دلوقتي؟ (اختياري)'), paid), h('div', {}, h('span', { class: 'mut small' }, 'الباقي'), remEl)),
+    h('div', { class: 'totbox' }, h('div', {}, h('span', { class: 'mut small' }, 'إجمالي العملية'), totEl), op ? h('div', {}, h('span', { class: 'mut small' }, 'مدفوع عليها'), h('b', {}, fm(lp))) : h('div', {}, paidLbl, paid), h('div', {}, h('span', { class: 'mut small' }, 'الباقي'), remEl)),
     h('div', { class: 'fg', style: { marginTop: '12px' } }, fld('ملاحظات', notes, { full: true }), op ? fld('سبب التعديل', reason, { full: true }) : null));
   const m = modal({ title: op ? 'تعديل العملية رقم ' + op.no : 'عملية جديدة', wide: true, body,
     foot: [busyBtn(op ? 'حفظ التعديل' : 'حفظ العملية', 'pri big', async () => {
       const items = rows.map(r => ({ desc: r.d.value.trim(), qty: digits(r.q.value) || 1, price: toP(r.p.value) })).filter(i => i.desc || i.price);
       if (items.some(i => Number.isNaN(i.price))) throw new Error('في سعر مكتوب غلط'); if (!items.length) throw new Error('اكتب بند واحد على الأقل');
       const pd = toP(paid.value); if (Number.isNaN(pd)) throw new Error('المبلغ المدفوع غير صحيح');
-      const payload = { date: date.value, items, notes: notes.value };
+      const payload = { date: date.value, items, notes: notes.value }; if (gen) { payload.acct = Number(acctSel.value); payload.dir = dirSel.value; }
       let id = cid;
       if (op) await api('PUT', '/api/ops/' + op.id, Object.assign(payload, { reason: reason.value }));
       else { if (pick) id = await pick.get(); const r = await api('POST', '/api/ops', Object.assign(payload, { customer: id, paid: pd || 0 })); toast('تم حفظ العملية رقم ' + r.no, 'ok'); }
-      m.close(); if (op) toast('تم حفظ التعديل', 'ok'); await load(); if (!op && pick) go('#/c/' + id); else render();
+      m.close(); if (op) toast('تم حفظ التعديل', 'ok'); if (gen && cid) cAcct = { cid, a: Number(acctSel.value) }; await load(); if (!op && pick) go('#/c/' + id); else render();
     }), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] });
 }
-function payDlg(cid, pay, opId) {
+function payDlg(cid, pay, opId, opts) {
+  opts = opts || {}; const opx = opId ? D.ops.find(o => o.id === opId) : null;
+  const gen = !!(pay ? ((pay.acct || 0) || pDir(pay) === 'out' || isMulti(pay.customer)) : (opts.gen || (cid && isMulti(cid)) || (opx && ((opx.acct || 0) || oDir(opx) === 'in'))));
+  const a0 = pay ? pay.acct || 0 : opx ? opx.acct || 0 : opts.acct || 0;
+  const acctSel = h('select', {}, acctOpts(a0)); acctSel.value = String(a0);
+  const dirSel = h('select', {}, h('option', { value: 'in' }, 'هو دفع لي'), h('option', { value: 'out' }, 'أنا دفعت له')); dirSel.value = pay ? pDir(pay) : opx ? (oDir(opx) === 'in' ? 'out' : 'in') : (opts.dir || 'in');
   const pick = !cid && !pay ? custPicker() : null; const c = CUST.get(pay ? pay.customer : cid);
   const amount = moneyInp(pay ? pay.amount : ''); const date = inp({ type: 'date', value: pay ? pay.date : today() }); const notes = inp({ value: pay ? pay.notes : '', placeholder: 'اختياري' });
   const method = h('select', {}, h('option', { value: 'cash' }, 'كاش'), h('option', { value: 'transfer' }, 'تحويل (بنك / محفظة)')); method.value = pay ? pay.method || 'cash' : 'cash';
   const opSel = h('select'); const balEl = h('div', { class: 'small' }); const reason = inp({ placeholder: 'اختياري' }); let curId = c ? c.id : null;
   const fill = id => {
     curId = id; opSel.innerHTML = ''; opSel.appendChild(h('option', { value: '' }, 'على الحساب (يتخصم من الأقدم تلقائيًا)'));
-    if (!id) { balEl.textContent = ''; return; } const s = S.get(id);
-    for (const o of s.ops) { const v = OPV.get(o.id); const own = pay && pay.op === o.id ? pay.amount : 0; if (v.rem + own > 0 || o.id === opId) opSel.appendChild(h('option', { value: o.id }, 'عملية ' + o.no + ' — ' + dshow(o.date) + ' — باقي ' + fm(v.rem + own))); }
-    opSel.value = pay ? (pay.op || '') : (opId || ''); balEl.innerHTML = ''; balEl.appendChild(h('span', {}, 'الحساب الحالي: ', balBadge(s.bal)));
+    if (!id) { balEl.textContent = ''; return; } const s = stat(id, Number(acctSel.value)); const wantOp = dirSel.value === 'out' ? 'in' : 'out';
+    for (const o of s.ops) { if (oDir(o) !== wantOp) continue; const v = OPV.get(o.id); const own = pay && pay.op === o.id ? pay.amount : 0; if (v.rem + own > 0 || o.id === opId) opSel.appendChild(h('option', { value: o.id }, 'عملية ' + o.no + ' — ' + dshow(o.date) + ' — باقي ' + fm(v.rem + own))); }
+    opSel.value = pay ? (pay.op || '') : (opId || ''); if (opSel.value === '' && opSel.selectedIndex < 0) opSel.value = ''; balEl.innerHTML = ''; balEl.appendChild(h('span', {}, (gen ? 'حساب ' + acctName(Number(acctSel.value)) + ': ' : 'الحساب الحالي: '), balBadge(s.bal)));
   };
   if (pick) pick.input.addEventListener('input', async () => { const cc = [...CUST.values()].find(x => (x.name + (x.phone ? ' — ' + x.phone : '')) === pick.input.value || x.name === pick.input.value); fill(cc ? cc.id : null); });
-  fill(c ? c.id : null);
-  const allBtn = h('button', { class: 'btn sm', type: 'button', onclick: () => { const id = curId; if (!id) return toast('اختار العميل الأول', 'err'); const v = opSel.value ? OPV.get(Number(opSel.value)).rem + (pay && pay.op === Number(opSel.value) ? pay.amount : 0) : S.get(id).bal + (pay ? pay.amount : 0); amount.value = v > 0 ? String(v / 100) : ''; } }, 'كل الباقي');
+  fill(c ? c.id : null); acctSel.addEventListener('change', () => fill(curId)); dirSel.addEventListener('change', () => fill(curId));
+  const allBtn = h('button', { class: 'btn sm', type: 'button', onclick: () => { const id = curId; if (!id) return toast('اختار العميل الأول', 'err'); const v = opSel.value ? OPV.get(Number(opSel.value)).rem + (pay && pay.op === Number(opSel.value) ? pay.amount : 0) : (dirSel.value === 'out' ? -stat(id, Number(acctSel.value)).bal - (pay ? pay.amount : 0) : stat(id, Number(acctSel.value)).bal + (pay ? pay.amount : 0)); amount.value = v > 0 ? String(v / 100) : ''; } }, 'كل الباقي');
   const body = h('div', { class: 'fg' }, pick ? h('div', { class: 'full' }, fld('العميل', pick.el), balEl) : h('div', { class: 'full' }, h('b', {}, c.name), balEl),
     fld('المبلغ المدفوع', h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, amount, allBtn)), fld('التاريخ', date),
-    fld('الدفعة دي على', opSel, { full: true }), fld('طريقة الدفع', method), fld('ملاحظات', notes), pay ? fld('سبب التعديل', reason, { full: true }) : null);
+    gen ? fld('الحساب', acctSel) : null, gen ? fld('مين دفع لمين؟', dirSel) : null, fld('الدفعة دي على', opSel, { full: true }), fld('طريقة الدفع', method), fld('ملاحظات', notes), pay ? fld('سبب التعديل', reason, { full: true }) : null);
   const m = modal({ title: pay ? 'تعديل الدفعة رقم ' + pay.no : 'تسجيل دفعة', body,
     foot: [busyBtn(pay ? 'حفظ التعديل' : 'تسجيل الدفعة', 'ok big', async () => {
       const a = toP(amount.value); if (!a) throw new Error('اكتب المبلغ'); if (Number.isNaN(a)) throw new Error('المبلغ غير صحيح');
-      const payload = { amount: a, date: date.value, op: opSel.value ? Number(opSel.value) : null, method: method.value, notes: notes.value };
+      const payload = { amount: a, date: date.value, op: opSel.value ? Number(opSel.value) : null, method: method.value, notes: notes.value }; if (gen) { payload.acct = Number(acctSel.value); payload.dir = dirSel.value; }
       let id = cid; if (pay) await api('PUT', '/api/payments/' + pay.id, Object.assign(payload, { reason: reason.value })); else { if (pick) id = await pick.get(); await api('POST', '/api/payments', Object.assign(payload, { customer: id })); }
-      m.close(); toast(pay ? 'تم حفظ التعديل' : 'تم تسجيل الدفعة', 'ok'); await load(); if (pick) go('#/c/' + id); else render();
+      m.close(); toast(pay ? 'تم حفظ التعديل' : 'تم تسجيل الدفعة', 'ok'); if (gen && cid) cAcct = { cid, a: Number(acctSel.value) }; await load(); if (pick) go('#/c/' + id); else render();
     }), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] });
 }
 async function delOp(o) { const r = await reasonDlg('حذف العملية رقم ' + o.no, 'العملية هتتشال من حساب العميل (' + fm(o.total) + ')، والحذف بيتسجل في سجل التعديلات باسمك.'); if (!r) return; try { await api('POST', '/api/ops/' + o.id + '/delete', { reason: r }); toast('تم الحذف', 'ok'); await load(); render(); } catch (e) { toast(e.message, 'err'); } }
@@ -300,26 +336,26 @@ function quickSearch() {
 const custItem = (c, extra) => { const s = S.get(c.id); return h('a', { class: 'it', href: '#/c/' + c.id, style: { color: 'inherit' } }, h('div', { class: 'av' }, c.name.trim()[0] || '؟'), h('div', { class: 'tx' }, h('b', {}, c.name), h('span', { class: 'small mut num' }, c.phone || '')), extra || balBadge(s.bal)); };
 function pageDash() {
   const recent = [...D.ops.filter(o => !o.deleted && CUST.has(o.customer)).map(o => ({ k: 'op', at: o.created_at, x: o })), ...D.payments.filter(p => !p.deleted && CUST.has(p.customer)).map(p => ({ k: 'pay', at: p.created_at, x: p }))].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 8);
-  const debt = [...CUST.values()].filter(c => S.get(c.id).bal > 0).sort((a, b) => S.get(b.id).bal - S.get(a.id).bal).slice(0, 8);
+  const debt = [...CUST.values()].filter(c => custDue(c.id) > 0).sort((a, b) => custDue(b.id) - custDue(a.id)).slice(0, 8);
   return [
     h('div', { class: 'top' }, h('h1', {}, 'أهلًا ' + (me().name || '') + ' 👋'), h('div', { class: 'qa' }, h('button', { class: 'btn pri big', onclick: () => opDlg() }, ic('plus'), h('span', {}, 'تسجيل عملية')), h('button', { class: 'btn ok big', onclick: () => payDlg() }, ic('pay'), h('span', {}, 'تسجيل دفعة')), h('button', { class: 'btn big', onclick: () => customerDlg() }, ic('users'), h('span', {}, 'عميل جديد')))),
     canInstall() ? h('div', { class: 'card install-hint', style: { marginBottom: '16px' } }, h('div', { class: 'row' }, h('div', { class: 'sp' }, h('b', {}, 'استخدم الدفتر كتطبيق على موبايلك'), h('div', { class: 'small mut' }, 'أيقونة على الشاشة الرئيسية، ويفتح على طول من غير المتصفح.')), installBtn())) : null,
     h('div', { class: 'card', style: { marginBottom: '16px' } }, quickSearch()),
-    h('div', { class: 'grid g4' }, kpi('عدد العملاء', String(TOT.customers), TOT.debtors + ' عليهم فلوس', 'pri', 'users', () => { custF = 'all'; go('#/customers'); }, 'كل العملاء'), kpi('المستحق على العملاء', M(TOT.due), TOT.credit ? 'وليهم عندنا ' + fm(TOT.credit) : 'الفلوس اللي لسه متدفعتش', 'bad', 'due', () => go('#/customers?f=debt'), 'مين عليه فلوس'), kpi('اللي اتحصّل', M(TOT.paid), 'كل الدفعات', 'ok', 'money', () => go('#/pays'), 'كل الدفعات'), kpi('قيمة الشغل المسجل', M(TOT.work), 'كل العمليات', 'sky', 'work', () => go('#/ops'), 'كل العمليات')),
+    h('div', { class: 'grid g4' }, kpi('عدد العملاء', String(TOT.customers), TOT.debtors + ' عليهم فلوس', 'pri', 'users', () => { custF = 'all'; go('#/customers'); }, 'كل العملاء'), kpi('المستحق على العملاء', M(TOT.due), TOT.credit ? 'وعلينا ليهم ' + fm(TOT.credit) : 'الفلوس اللي لسه متدفعتش', 'bad', 'due', () => go('#/customers?f=debt'), 'مين عليه فلوس'), kpi('اللي اتحصّل', M(TOT.paid), 'كل الدفعات', 'ok', 'money', () => go('#/pays'), 'كل الدفعات'), kpi('قيمة الشغل المسجل', M(TOT.work), 'كل العمليات', 'sky', 'work', () => go('#/ops'), 'كل العمليات')),
     h('div', { class: 'grid g2', style: { marginTop: '16px' } },
       h('div', { class: 'card' }, h('h3', {}, 'آخر العمليات'), recent.length ? h('div', { class: 'list' }, recent.map(r => { const c = CUST.get(r.x.customer); return h('a', { class: 'it', href: '#/c/' + c.id, style: { color: 'inherit' } }, h('div', { class: 'av' + (r.k === 'pay' ? ' pay' : '') }, r.k === 'pay' ? ic('pay') : ic('work')), h('div', { class: 'tx' }, h('b', {}, c.name), h('span', { class: 'small mut' }, r.k === 'op' ? 'عملية ' + r.x.no + ': ' + itemsText(r.x) : 'دفعة ' + (r.x.method === 'transfer' ? 'تحويل' : 'كاش')), h('div', { class: 'small mut' }, dshow(r.x.date) + ' • ' + uname(r.x.created_by))), r.k === 'op' ? M(r.x.total) : M(r.x.amount, 'c-ok')); })) : h('div', { class: 'empty' }, 'لسه مفيش عمليات. ابدأ بـ «تسجيل عملية»')),
-      h('div', { class: 'card' }, h('h3', {}, 'عملاء عليهم فلوس'), debt.length ? h('div', { class: 'list' }, debt.map(c => custItem(c))) : h('div', { class: 'empty' }, 'مفيش حد عليه فلوس 👌'), TOT.debtors > 8 ? h('a', { href: '#/customers?f=debt', class: 'btn sm', style: { marginTop: '8px' } }, 'عرض الكل (' + TOT.debtors + ')') : null)),
+      h('div', { class: 'card' }, h('h3', {}, 'عملاء عليهم فلوس'), debt.length ? h('div', { class: 'list' }, debt.map(c => custItem(c, h('span', { class: 'badge b-bad' }, 'عليه ', M(custDue(c.id)))))) : h('div', { class: 'empty' }, 'مفيش حد عليه فلوس 👌'), TOT.debtors > 8 ? h('a', { href: '#/customers?f=debt', class: 'btn sm', style: { marginTop: '8px' } }, 'عرض الكل (' + TOT.debtors + ')') : null)),
     h('div', { class: 'card', style: { marginTop: '16px' } }, h('div', { class: 'row' }, h('h3', { style: { margin: 0 } }, 'الشغل والتحصيل — آخر 6 شهور'), h('div', { class: 'sp' }), h('div', { class: 'legend' }, h('span', {}, h('i', { style: { background: '#6366f1' } }), 'قيمة الشغل'), h('span', {}, h('i', { style: { background: '#10b981' } }), 'المحصّل'))), chart6())
   ];
 }
 let custQ = '', custF = 'all';
 function pageCustomers(qs) {
   if (qs.f) custF = qs.f === 'debt' ? 'debt' : 'all'; const box = h('div');
-  const draw = () => { box.innerHTML = ''; const rows = [...CUST.values()].filter(c => match(custQ, c.name, c.phone, c.address) && (custF === 'all' || (custF === 'debt' && S.get(c.id).bal > 0))).sort((a, b) => custF === 'debt' ? S.get(b.id).bal - S.get(a.id).bal : (S.get(b.id).last || '').localeCompare(S.get(a.id).last || '') || b.id - a.id);
+  const draw = () => { box.innerHTML = ''; const rows = [...CUST.values()].filter(c => match(custQ, c.name, c.phone, c.address) && (custF === 'all' || (custF === 'debt' && custDue(c.id) > 0))).sort((a, b) => custF === 'debt' ? S.get(b.id).bal - S.get(a.id).bal : (S.get(b.id).last || '').localeCompare(S.get(a.id).last || '') || b.id - a.id);
     if (!rows.length) { box.appendChild(h('div', { class: 'empty' }, CUST.size ? 'مفيش نتائج' : 'لسه مفيش عملاء. اضغط «عميل جديد»')); return; }
     const sum = rows.reduce((a, c) => a + Math.max(S.get(c.id).bal, 0), 0);
     box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'العميل'), h('th', { class: 'hide-m' }, 'الهاتف'), h('th', { class: 'n hide-m' }, 'إجمالي الشغل'), h('th', { class: 'n hide-m' }, 'المدفوع'), h('th', { class: 'n' }, 'الباقي'), h('th', { class: 'hide-m' }, 'آخر تعامل'))),
-      h('tbody', {}, rows.map(c => { const s = S.get(c.id); return h('tr', { class: 'click', onclick: () => go('#/c/' + c.id) }, h('td', {}, h('b', {}, c.name), h('div', { class: 'small mut num', style: { display: 'block' } }, c.phone || '')), h('td', { class: 'hide-m cphone' }, h('span', { class: 'num' }, c.phone || '—')), h('td', { class: 'n hide-m' }, M(s.work)), h('td', { class: 'n hide-m' }, M(s.paid, 'c-ok')), h('td', { class: 'n' }, balBadge(s.bal)), h('td', { class: 'hide-m small' }, dshow(s.last))); })),
+      h('tbody', {}, rows.map(c => { const s = S.get(c.id); return h('tr', { class: 'click', onclick: () => go('#/c/' + c.id) }, h('td', {}, h('b', {}, c.name), h('div', { class: 'small mut num', style: { display: 'block' } }, c.phone || ''), custAccts(c.id).filter(a => a).map(a => { const x = stat(c.id, a); return h('div', { class: 'small', style: { display: 'block' } }, h('span', { class: 'badge ' + (x.bal > 0 ? 'b-bad' : x.bal < 0 ? 'b-amb' : 'b-mut') }, acctName(a) + ': ' + (x.bal > 0 ? 'عليه ' + fm(x.bal) : x.bal < 0 ? 'ليه ' + fm(-x.bal) : 'خالص'))); })), h('td', { class: 'hide-m cphone' }, h('span', { class: 'num' }, c.phone || '—')), h('td', { class: 'n hide-m' }, M(s.work)), h('td', { class: 'n hide-m' }, M(s.paid, 'c-ok')), h('td', { class: 'n' }, balBadge(s.bal)), h('td', { class: 'hide-m small' }, dshow(s.last))); })),
       h('tfoot', {}, h('tr', {}, h('td', {}, rows.length + ' عميل'), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td', { class: 'n' }, M(sum)), h('td', { class: 'hide-m' }))))));
   };
   const s = h('input', { type: 'search', value: custQ, placeholder: 'بحث بالاسم أو الهاتف…', oninput: e => { custQ = e.target.value; draw(); } });
@@ -327,19 +363,23 @@ function pageCustomers(qs) {
   draw();
   return [h('div', { class: 'top' }, h('h1', {}, 'العملاء'), h('button', { class: 'btn pri big', onclick: () => customerDlg() }, ic('plus'), 'عميل جديد')), h('div', { class: 'row', style: { marginBottom: '14px' } }, h('div', { class: 'search' }, ic('search'), s), f), box];
 }
-let cTab = 'ops';
+let cTab = 'ops', cAcct = { cid: 0, a: 0 };
 function opCard(o) {
   const v = OPV.get(o.id) || { paid: 0, rem: o.total }; const edited = o.updated_at && o.updated_at !== o.created_at;
-  return h('div', { class: 'op' }, h('div', { class: 'hd' }, h('b', {}, 'عملية رقم ' + o.no), h('span', { class: 'mut' }, dshow(o.date)), h('div', { class: 'sp' }), v.rem > 0 ? h('span', { class: 'badge b-bad' }, 'باقي ', M(v.rem)) : h('span', { class: 'badge b-ok' }, 'مدفوعة'),
+  const IN = oDir(o) === 'in';
+  return h('div', { class: 'op' + (IN ? ' op-in' : '') }, h('div', { class: 'hd' }, h('b', {}, 'عملية رقم ' + o.no), h('span', { class: 'mut' }, dshow(o.date)), IN ? h('span', { class: 'badge b-amb' }, 'أنا أخدت منه') : null, h('div', { class: 'sp' }), v.rem > 0 ? h('span', { class: 'badge ' + (IN ? 'b-amb' : 'b-bad') }, IN ? 'باقي ليه ' : 'باقي ', M(v.rem)) : h('span', { class: 'badge b-ok' }, 'مدفوعة'),
     can('edit') ? h('button', { class: 'btn sm', onclick: () => opDlg(null, o) }, ic('edit'), 'تعديل') : null, can('delete') ? h('button', { class: 'btn sm bad', onclick: () => delOp(o) }, ic('trash')) : null),
     h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'البيان'), h('th', { class: 'n' }, 'العدد'), h('th', { class: 'n' }, 'السعر'), h('th', { class: 'n' }, 'الإجمالي'))), h('tbody', {}, o.items.map(i => h('tr', {}, h('td', {}, i.desc), h('td', { class: 'n' }, h('span', { class: 'num' }, String(i.qty))), h('td', { class: 'n' }, M(i.price)), h('td', { class: 'n' }, M(i.total)))))),
-    h('div', { class: 'ft' }, h('span', {}, 'الإجمالي: ', h('b', {}, M(o.total))), h('span', { class: 'c-ok' }, 'المدفوع: ', h('b', {}, M(v.paid))), h('span', { class: v.rem > 0 ? 'c-bad' : '' }, 'الباقي: ', h('b', {}, M(v.rem))), h('div', { class: 'sp' }),
-      h('button', { class: 'btn sm wa', onclick: () => invoiceDlg(o) }, ic('wa'), 'الفاتورة'), v.rem > 0 ? h('button', { class: 'btn sm ok', onclick: () => payDlg(o.customer, null, o.id) }, 'دفعة على العملية') : null),
+    h('div', { class: 'ft' }, h('span', {}, 'الإجمالي: ', h('b', {}, M(o.total))), h('span', { class: 'c-ok' }, IN ? 'دفعتله: ' : 'المدفوع: ', h('b', {}, M(v.paid))), h('span', { class: v.rem > 0 ? (IN ? '' : 'c-bad') : '', style: IN && v.rem > 0 ? { color: 'var(--amb)' } : null }, IN ? 'الباقي ليه: ' : 'الباقي: ', h('b', {}, M(v.rem))), h('div', { class: 'sp' }),
+      h('button', { class: 'btn sm wa', onclick: () => invoiceDlg(o) }, ic('wa'), 'الفاتورة'), v.rem > 0 ? h('button', { class: 'btn sm ok', onclick: () => payDlg(o.customer, null, o.id) }, IN ? 'ادفعله' : 'دفعة على العملية') : null),
     o.notes ? h('div', { class: 'small mut', style: { padding: '0 14px 10px' } }, '📝 ' + o.notes) : null,
     h('div', { class: 'small mut', style: { padding: '0 14px 10px' } }, 'سجّلها ' + uname(o.created_by) + ' • ' + tshow(o.created_at) + (edited ? ' — آخر تعديل: ' + uname(o.updated_by) + ' • ' + tshow(o.updated_at) : '')));
 }
-function statement(cid, from, to) {
-  const s = S.get(cid); const ev = [...s.ops.map(o => ({ d: o.date, id: o.id, k: 0, desc: 'عملية ' + o.no + ': ' + itemsText(o), dr: o.total, cr: 0 })), ...s.pays.map(p => ({ d: p.date, id: p.id, k: 1, desc: 'دفعة ' + p.no + (p.method === 'transfer' ? ' (تحويل)' : ' (كاش)') + (p.notes ? ' — ' + p.notes : ''), dr: 0, cr: p.amount }))].sort((a, b) => a.d.localeCompare(b.d) || a.k - b.k || a.id - b.id);
+function statement(cid, from, to, acct) {
+  const s = stat(cid, acct || 0);
+  const ev = [...s.ops.map(o => oDir(o) === 'in' ? { d: o.date, id: o.id, k: 0, desc: 'أخدت منه — عملية ' + o.no + ': ' + itemsText(o), dr: 0, cr: o.total } : { d: o.date, id: o.id, k: 0, desc: 'عملية ' + o.no + ': ' + itemsText(o), dr: o.total, cr: 0 }),
+    ...s.pays.map(p => pDir(p) === 'out' ? { d: p.date, id: p.id, k: 1, desc: 'دفعتله ' + p.no + ' (' + payLabel(p) + ')' + (p.notes ? ' — ' + p.notes : ''), dr: p.amount, cr: 0 } : { d: p.date, id: p.id, k: 1, desc: 'دفعة ' + p.no + ' (' + payLabel(p) + ')' + (p.notes ? ' — ' + p.notes : ''), dr: 0, cr: p.amount })]
+    .sort((a, b) => a.d.localeCompare(b.d) || a.k - b.k || a.id - b.id);
   let open = 0; const rows = []; let bal = 0;
   for (const e of ev) { if (from && e.d < from) { open += e.dr - e.cr; continue; } if (to && e.d > to) continue; rows.push(e); }
   bal = open; for (const r of rows) { bal += r.dr - r.cr; r.bal = bal; }
@@ -347,28 +387,46 @@ function statement(cid, from, to) {
 }
 function pageCustomer(id) {
   const c = CUST.get(id); if (!c) return [h('div', { class: 'empty' }, 'العميل غير موجود. ', h('a', { href: '#/customers' }, 'رجوع للعملاء'))];
-  const s = S.get(id); const tabsBox = h('div');
+  const accts = custAccts(id); if (cAcct.cid !== id) cAcct = { cid: id, a: 0 };
+  const A = cAcct.a; if (!accts.includes(A)) accts.push(A);
+  const s = stat(id, A); const multi = isMulti(id) || A !== 0; const aName = acctName(A);
+  const tabsBox = h('div');
   const tab = (k, t) => h('button', { class: cTab === k ? 'on' : '', onclick: () => { cTab = k; drawTab(); tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); }, 'data-k': k }, t);
   const tabs = h('div', { class: 'tabs' }, tab('ops', 'العمليات (' + s.ops.length + ')'), tab('pays', 'الدفعات (' + s.pays.length + ')'), tab('st', 'كشف الحساب'));
   let from = '', to = '';
-  const stRep = () => { const st = statement(id, from, to); return { file: 'statement-' + id, title: 'كشف حساب: ' + c.name, sub: (from || to) ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل التعاملات', summary: [['إجمالي الشغل', fm(st.dr)], ['المدفوع', fm(st.cr)], ['المتبقي عليه', fm(st.close)]].concat(c.phone ? [['الهاتف', c.phone]] : []), cols: [{ h: 'التاريخ' }, { h: 'البيان' }, { h: 'عليه', n: 1 }, { h: 'دفع', n: 1 }, { h: 'الرصيد', n: 1 }], rows: (from ? [['', 'رصيد سابق', '', '', st.open]] : []).concat(st.rows.map(r => [dshow(r.d), r.desc, r.dr || '', r.cr || '', r.bal])), foot: ['', 'الإجمالي', st.dr, st.cr, st.close] }; };
+  const stRep = () => { const st = statement(id, from, to, A); return { file: 'statement-' + id + (A ? '-' + A : ''), title: 'كشف حساب: ' + c.name + (multi ? ' — ' + aName : ''), sub: (from || to) ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل التعاملات', summary: (multi ? [['عليه', fm(st.dr)], ['له', fm(st.cr)]] : [['إجمالي الشغل', fm(st.dr)], ['المدفوع', fm(st.cr)]]).concat([[st.close >= 0 ? 'المتبقي عليه' : 'ليه عندنا', fm(Math.abs(st.close))]]).concat(c.phone ? [['الهاتف', c.phone]] : []), cols: [{ h: 'التاريخ' }, { h: 'البيان' }, { h: 'عليه', n: 1 }, { h: multi ? 'له' : 'دفع', n: 1 }, { h: 'الرصيد', n: 1 }], rows: (from ? [['', 'رصيد سابق', '', '', st.open]] : []).concat(st.rows.map(r => [dshow(r.d), r.desc, r.dr || '', r.cr || '', r.bal])), foot: ['', 'الإجمالي', st.dr, st.cr, st.close] }; };
   const drawTab = () => {
     tabsBox.innerHTML = '';
-    if (cTab === 'ops') { const list = s.ops.slice().reverse(); tabsBox.appendChild(list.length ? h('div', {}, list.map(opCard)) : h('div', { class: 'empty' }, 'مفيش عمليات للعميل ده لسه. ', h('button', { class: 'btn pri', onclick: () => opDlg(id) }, 'إضافة عملية'))); }
-    if (cTab === 'pays') { const list = s.pays.slice().reverse(); tabsBox.appendChild(list.length ? h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'رقم'), h('th', {}, 'التاريخ'), h('th', { class: 'n' }, 'المبلغ'), h('th', {}, 'على'), h('th', { class: 'hide-m' }, 'طريقة'), h('th', { class: 'hide-m' }, 'سجلها'), h('th', {}))), h('tbody', {}, list.map(p => { const o = p.op ? D.ops.find(x => x.id === p.op) : null; return h('tr', {}, h('td', {}, p.no), h('td', {}, dshow(p.date)), h('td', { class: 'n' }, M(p.amount, 'c-ok')), h('td', { class: 'small' }, o ? 'عملية ' + o.no : 'الحساب', p.notes ? h('div', { class: 'mut' }, p.notes) : null), h('td', { class: 'hide-m' }, p.method === 'transfer' ? 'تحويل' : 'كاش'), h('td', { class: 'hide-m small mut' }, uname(p.created_by)), h('td', {}, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, can('edit') ? h('button', { class: 'btn sm', onclick: () => payDlg(null, p) }, ic('edit')) : null, can('delete') ? h('button', { class: 'btn sm bad', onclick: () => delPay(p) }, ic('trash')) : null))); })), h('tfoot', {}, h('tr', {}, h('td', {}, 'الإجمالي'), h('td'), h('td', { class: 'n' }, M(s.paid)), h('td'), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td'))))) : h('div', { class: 'empty' }, 'مفيش دفعات لسه')); }
+    if (cTab === 'ops') { const list = s.ops.slice().reverse(); tabsBox.appendChild(list.length ? h('div', {}, list.map(opCard)) : h('div', { class: 'empty' }, 'مفيش عمليات في الحساب ده لسه. ', h('button', { class: 'btn pri', onclick: () => opDlg(id, null, { acct: A, gen: multi }) }, 'إضافة عملية'))); }
+    if (cTab === 'pays') { const list = s.pays.slice().reverse(); const inSum = s.paid, outSum = s.paidOut;
+      tabsBox.appendChild(list.length ? h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'رقم'), h('th', {}, 'التاريخ'), h('th', { class: 'n' }, 'المبلغ'), multi ? h('th', {}, 'مين دفع') : null, h('th', {}, 'على'), h('th', { class: 'hide-m' }, 'طريقة'), h('th', { class: 'hide-m' }, 'سجلها'), h('th', {}))),
+        h('tbody', {}, list.map(p => { const o = p.op ? D.ops.find(x => x.id === p.op) : null; const OUT = pDir(p) === 'out'; return h('tr', {}, h('td', {}, p.no), h('td', {}, dshow(p.date)), h('td', { class: 'n' }, M(p.amount, OUT ? 'c-bad' : 'c-ok')), multi ? h('td', {}, OUT ? h('span', { class: 'badge b-amb' }, 'أنا دفعتله') : h('span', { class: 'badge b-ok' }, 'هو دفعلي')) : null, h('td', { class: 'small' }, o ? 'عملية ' + o.no : 'الحساب', p.notes ? h('div', { class: 'mut' }, p.notes) : null), h('td', { class: 'hide-m' }, payLabel(p)), h('td', { class: 'hide-m small mut' }, uname(p.created_by)), h('td', {}, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, can('edit') ? h('button', { class: 'btn sm', onclick: () => payDlg(null, p) }, ic('edit')) : null, can('delete') ? h('button', { class: 'btn sm bad', onclick: () => delPay(p) }, ic('trash')) : null))); })),
+        h('tfoot', {}, h('tr', {}, h('td', {}, multi ? 'هو دفعلي' : 'الإجمالي'), h('td'), h('td', { class: 'n' }, M(inSum)), multi ? h('td') : null, h('td'), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td')), multi && outSum ? h('tr', {}, h('td', {}, 'أنا دفعتله'), h('td'), h('td', { class: 'n' }, M(outSum)), h('td'), h('td'), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td')) : null))) : h('div', { class: 'empty' }, 'مفيش دفعات لسه')); }
     if (cTab === 'st') {
       const f = inp({ type: 'date', value: from, onchange: e => { from = e.target.value; drawSt(); } }), t = inp({ type: 'date', value: to, onchange: e => { to = e.target.value; drawSt(); } }); const box = h('div');
       const drawSt = () => { box.innerHTML = ''; const r = stRep(); box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, r.cols.map(x => h('th', { class: x.n ? 'n' : '' }, x.h)))), h('tbody', {}, r.rows.length ? r.rows.map(row => h('tr', {}, row.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, r.cols[i].n && v !== '' ? M(v, i === 4 && v > 0 ? 'c-bad' : '') : v)))) : h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'مفيش حركة في الفترة دي'))), h('tfoot', {}, h('tr', {}, r.foot.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, typeof v === 'number' ? M(v) : v))))))); };
-      tabsBox.appendChild(h('div', { class: 'row filters', style: { marginBottom: '12px', alignItems: 'flex-end' } }, fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), h('div', { class: 'row' }, h('button', { class: 'btn sm wa', onclick: () => statementWaDlg(id) }, ic('wa'), 'واتساب'), repBtns(stRep)))); tabsBox.appendChild(box); drawSt();
+      tabsBox.appendChild(h('div', { class: 'row filters', style: { marginBottom: '12px', alignItems: 'flex-end' } }, fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), h('div', { class: 'row' }, h('button', { class: 'btn sm wa', onclick: () => statementWaDlg(id, A) }, ic('wa'), 'واتساب'), repBtns(stRep)))); tabsBox.appendChild(box); drawSt();
     }
   };
   drawTab();
+  // شريط الحسابات: يظهر بس لو في أنواع حسابات متسجلة
+  const freeTypes = [...ATYPES.values()].filter(t => t.active !== false && !accts.includes(t.id));
+  const chip = a => { const x = stat(id, a); return h('button', { class: 'chip' + (a === A ? ' on' : ''), onclick: () => { cAcct = { cid: id, a }; cTab = 'ops'; render(); } }, h('b', {}, acctName(a)), x.bal > 0 ? h('span', { class: 'badge b-bad' }, 'عليه ', M(x.bal)) : x.bal < 0 ? h('span', { class: 'badge b-amb' }, 'ليه ', M(-x.bal)) : h('span', { class: 'badge b-mut' }, 'خالص')); };
+  const addAcct = () => { const m = modal({ title: 'فتح حساب تاني لـ ' + c.name, body: h('div', { class: 'grid', style: { gap: '8px' } }, h('p', { class: 'mut small', style: { margin: 0 } }, 'كل حساب ليه عملياته ودفعاته ورصيده لوحده، ومش بيدخل في الحسابات التانية.'), freeTypes.map(t => h('button', { class: 'btn big', onclick: () => { m.close(); cAcct = { cid: id, a: t.id }; cTab = 'ops'; render(); } }, t.name)), freeTypes.length ? null : h('div', { class: 'empty' }, 'كل الأنواع متفتحة للعميل ده.'), isMgr() ? h('button', { class: 'btn ghost', onclick: () => { m.close(); go('#/settings'); } }, '＋ نوع حساب جديد (من الإعدادات)') : null) }); };
+  const acctBar = ATYPES.size ? h('div', { class: 'acctbar' }, (accts.length > 1 || A !== 0) ? accts.map(chip) : null, freeTypes.length ? h('button', { class: 'btn sm ghost', onclick: addAcct }, '＋ حساب تاني') : null) : null;
+  const kpis = multi
+    ? h('div', { class: 'grid g3 k3' }, kpi('هو أخد مني', M(s.work), 'ودفعلي ' + fm(s.paid), 'sky', 'work', () => { cTab = 'ops'; render(); }, 'العمليات'), kpi('أنا أخدت منه', M(s.took), 'ودفعتله ' + fm(s.paidOut), 'pri', 'ops', () => { cTab = 'pays'; render(); }, 'الدفعات'), kpi(s.bal >= 0 ? 'عليه ليّا' : 'ليه عندي', M(Math.abs(s.bal)), s.bal === 0 ? 'الحساب خالص' : 'حساب ' + aName, s.bal > 0 ? 'bad' : s.bal < 0 ? 'amb' : 'ok', 'due', () => { cTab = 'st'; render(); }, 'كشف الحساب'))
+    : h('div', { class: 'grid g3 k3' }, kpi('إجمالي الشغل', M(s.work), s.ops.length + ' عملية', 'sky', 'work', () => { cTab = 'ops'; render(); }, 'العمليات'), kpi('إجمالي المدفوع', M(s.paid), s.pays.length + ' دفعة', 'ok', 'money', () => { cTab = 'pays'; render(); }, 'الدفعات'), kpi(s.bal >= 0 ? 'المتبقي عليه' : 'ليه عندنا', M(Math.abs(s.bal)), s.bal > 0 ? 'لسه متدفعش' : s.bal < 0 ? 'دفع زيادة' : 'الحساب خالص', s.bal > 0 ? 'bad' : 'ok', 'due', s.bal > 0 ? () => payDlg(id) : () => { cTab = 'st'; render(); }, s.bal > 0 ? 'سجّل دفعة' : 'كشف الحساب'));
+  const acts = multi
+    ? h('div', { class: 'row acts acts4', style: { margin: '16px 0' } }, h('button', { class: 'btn pri big', onclick: () => opDlg(id, null, { acct: A, dir: 'out', gen: true }) }, ic('plus'), 'هو أخد مني'), h('button', { class: 'btn amb big', onclick: () => opDlg(id, null, { acct: A, dir: 'in', gen: true }) }, ic('plus'), 'أنا أخدت منه'), h('button', { class: 'btn ok big', onclick: () => payDlg(id, null, null, { acct: A, dir: 'in', gen: true }) }, ic('pay'), 'هو دفعلي'), h('button', { class: 'btn bad big', onclick: () => payDlg(id, null, null, { acct: A, dir: 'out', gen: true }) }, ic('pay'), 'أنا دفعتله'), h('button', { class: 'btn big', onclick: () => { cTab = 'st'; render(); } }, ic('print'), 'كشف الحساب'), h('button', { class: 'btn wa big', onclick: () => statementWaDlg(id, A) }, ic('wa'), 'واتساب'))
+    : h('div', { class: 'row acts', style: { margin: '16px 0' } }, h('button', { class: 'btn pri big', onclick: () => opDlg(id) }, ic('plus'), 'إضافة عملية جديدة'), h('button', { class: 'btn ok big', onclick: () => payDlg(id) }, ic('pay'), 'إضافة دفعة'), h('button', { class: 'btn big', onclick: () => { cTab = 'st'; render(); } }, ic('print'), 'كشف الحساب'), h('button', { class: 'btn wa big', onclick: () => statementWaDlg(id) }, ic('wa'), 'واتساب'));
+  const anyEntries = accts.some(a => stat(id, a).ops.length || stat(id, a).pays.length);
   return [
     h('div', { class: 'top' }, h('a', { href: '#/customers', class: 'btn sm ghost' }, ic('back'), 'العملاء'), h('div', { class: 'sp' })),
     h('div', { class: 'card', style: { marginBottom: '16px' } }, h('div', { class: 'chead' }, h('div', { class: 'av' }, c.name.trim()[0] || '؟'), h('div', { style: { flex: 1, minWidth: '200px' } }, h('h1', { style: { margin: 0, fontSize: '1.4rem' } }, c.name), h('div', { class: 'info' }, c.phone ? h('span', { class: 'num' }, '📞 ' + c.phone) : null, c.address ? h('span', {}, '📍 ' + c.address) : null, h('span', {}, 'من ' + dshow((c.created_at || '').slice(0, 10))), s.last ? h('span', {}, 'آخر تعامل ' + dshow(s.last)) : null), c.notes ? h('div', { class: 'small mut', style: { marginTop: '6px' } }, '📝 ' + c.notes) : null),
-      h('div', { class: 'row' }, can('edit') ? h('button', { class: 'btn sm', onclick: () => customerDlg(c) }, ic('edit'), 'تعديل البيانات') : null, can('delete') && !s.ops.length && !s.pays.length ? h('button', { class: 'btn sm bad', onclick: async () => { const r = await reasonDlg('حذف العميل ' + c.name); if (!r) return; try { await api('POST', '/api/customers/' + id + '/delete', { reason: r }); toast('تم الحذف', 'ok'); await load(); go('#/customers'); } catch (e) { toast(e.message, 'err'); } } }, ic('trash')) : null))),
-    h('div', { class: 'grid g3 k3' }, kpi('إجمالي الشغل', M(s.work), s.ops.length + ' عملية', 'sky', 'work', () => { cTab = 'ops'; render(); }, 'العمليات'), kpi('إجمالي المدفوع', M(s.paid), s.pays.length + ' دفعة', 'ok', 'money', () => { cTab = 'pays'; render(); }, 'الدفعات'), kpi(s.bal >= 0 ? 'المتبقي عليه' : 'ليه عندنا', M(Math.abs(s.bal)), s.bal > 0 ? 'لسه متدفعش' : s.bal < 0 ? 'دفع زيادة' : 'الحساب خالص', s.bal > 0 ? 'bad' : 'ok', 'due', s.bal > 0 ? () => payDlg(id) : () => { cTab = 'st'; render(); }, s.bal > 0 ? 'سجّل دفعة' : 'كشف الحساب')),
-    h('div', { class: 'row acts', style: { margin: '16px 0' } }, h('button', { class: 'btn pri big', onclick: () => opDlg(id) }, ic('plus'), 'إضافة عملية جديدة'), h('button', { class: 'btn ok big', onclick: () => payDlg(id) }, ic('pay'), 'إضافة دفعة'), h('button', { class: 'btn big', onclick: () => { cTab = 'st'; render(); } }, ic('print'), 'كشف الحساب'), h('button', { class: 'btn wa big', onclick: () => statementWaDlg(id) }, ic('wa'), 'واتساب')),
+      h('div', { class: 'row' }, can('edit') ? h('button', { class: 'btn sm', onclick: () => customerDlg(c) }, ic('edit'), 'تعديل البيانات') : null, can('delete') && !anyEntries ? h('button', { class: 'btn sm bad', onclick: async () => { const r = await reasonDlg('حذف العميل ' + c.name); if (!r) return; try { await api('POST', '/api/customers/' + id + '/delete', { reason: r }); toast('تم الحذف', 'ok'); await load(); go('#/customers'); } catch (e) { toast(e.message, 'err'); } } }, ic('trash')) : null))),
+    acctBar, multi ? h('h2', { class: 'acct-title' }, 'حساب: ' + aName) : null,
+    kpis, acts,
     h('div', { class: 'card' }, tabs, tabsBox)];
 }
 // ---- التقارير ----
@@ -376,8 +434,8 @@ let rep = { tab: 'due', from: '', to: '', only: true };
 function pageOps(kind) {
   const isPay = kind === 'pays'; let q = ''; const box = h('div'); let from = rep.from, to = rep.to;
   const data = () => (isPay ? D.payments : D.ops).filter(x => !x.deleted && CUST.has(x.customer) && (!from || x.date >= from) && (!to || x.date <= to) && match(q, CUST.get(x.customer).name, isPay ? x.notes : itemsText(x), String(x.no))).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-  const mk = () => { const rows = data(); return isPay ? { file: 'payments', title: 'المدفوعات', sub: from || to ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل الفترات', cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'طريقة' }, { h: 'ملاحظات' }, { h: 'المبلغ', n: 1 }], rows: rows.map(p => [dshow(p.date), p.no, CUST.get(p.customer).name, p.method === 'transfer' ? 'تحويل' : 'كاش', p.notes || '', p.amount]), foot: ['', '', rows.length + ' دفعة', '', '', rows.reduce((a, p) => a + p.amount, 0)], ids: rows.map(p => p.customer) }
-    : { file: 'operations', title: 'العمليات', sub: from || to ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل الفترات', cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'البنود' }, { h: 'الإجمالي', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'الباقي', n: 1 }], rows: rows.map(o => { const v = OPV.get(o.id); return [dshow(o.date), o.no, CUST.get(o.customer).name, itemsText(o), o.total, v.paid, v.rem]; }), foot: ['', '', rows.length + ' عملية', '', rows.reduce((a, o) => a + o.total, 0), rows.reduce((a, o) => a + OPV.get(o.id).paid, 0), rows.reduce((a, o) => a + OPV.get(o.id).rem, 0)], ids: rows.map(o => o.customer) }; };
+  const mk = () => { const rows = data(); return isPay ? { file: 'payments', title: 'المدفوعات', sub: from || to ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل الفترات', cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'طريقة' }, { h: 'ملاحظات' }, { h: 'المبلغ', n: 1 }], rows: rows.map(p => [dshow(p.date), p.no, custLbl(p, 1), p.method === 'transfer' ? 'تحويل' : 'كاش', p.notes || '', pDir(p) === 'out' ? -p.amount : p.amount]), foot: ['', '', rows.length + ' دفعة', '', '', rows.reduce((a, p) => a + (pDir(p) === 'out' ? -p.amount : p.amount), 0)], ids: rows.map(p => p.customer) }
+    : { file: 'operations', title: 'العمليات', sub: from || to ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل الفترات', cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'البنود' }, { h: 'الإجمالي', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'الباقي', n: 1 }], rows: rows.map(o => { const v = OPV.get(o.id); return [dshow(o.date), o.no, custLbl(o, 0), itemsText(o), sg(o) * o.total, sg(o) * v.paid, sg(o) * v.rem]; }), foot: ['', '', rows.length + ' عملية', '', rows.reduce((a, o) => a + sg(o) * o.total, 0), rows.reduce((a, o) => a + sg(o) * OPV.get(o.id).paid, 0), rows.reduce((a, o) => a + sg(o) * OPV.get(o.id).rem, 0)], ids: rows.map(o => o.customer) }; };
   const draw = () => { box.innerHTML = ''; const r = mk(); box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, r.cols.map((c, i) => h('th', { class: (c.n ? 'n' : '') + (i === 1 || i === 3 && isPay || i === 4 && isPay ? ' hide-m' : '') }, c.h)))), h('tbody', {}, r.rows.length ? r.rows.map((row, ri) => h('tr', { class: 'click', onclick: () => go('#/c/' + r.ids[ri]) }, row.map((v, i) => h('td', { class: (r.cols[i].n ? 'n' : '') + (i === 1 || i === 3 && isPay || i === 4 && isPay ? ' hide-m' : '') + (i === 3 && !isPay ? ' small' : '') }, r.cols[i].n ? M(v, i === 6 && v > 0 ? 'c-bad' : '') : v)))) : h('tr', {}, h('td', { colspan: r.cols.length, class: 'empty' }, 'مفيش بيانات'))), h('tfoot', {}, h('tr', {}, r.foot.map((v, i) => h('td', { class: (r.cols[i].n ? 'n' : '') + (i === 1 || i === 3 && isPay || i === 4 && isPay ? ' hide-m' : '') }, typeof v === 'number' && r.cols[i].n ? M(v) : v))))))); };
   const f = inp({ type: 'date', value: from, onchange: e => { from = rep.from = e.target.value; draw(); } }), t = inp({ type: 'date', value: to, onchange: e => { to = rep.to = e.target.value; draw(); } });
   draw();
@@ -391,9 +449,9 @@ function pageReports() {
     h('option', { value: '' }, 'اختار فترة سريعة…'), h('option', { value: 'w' }, 'آخر 7 أيام'), h('option', { value: 'm' }, 'الشهر ده'), h('option', { value: 'pm' }, 'الشهر اللي فات'), h('option', { value: 'y' }, 'السنة دي'), h('option', { value: 'all' }, 'كل الفترات'));
   const f = inp({ type: 'date', value: rep.from, onchange: e => { rep.from = e.target.value; draw(); } }), tt = inp({ type: 'date', value: rep.to, onchange: e => { rep.to = e.target.value; draw(); } });
   const sub = () => rep.from || rep.to ? 'من ' + (dshow(rep.from) || 'البداية') + ' إلى ' + (dshow(rep.to) || dshow(today())) : 'كل الفترات';
-  const mkDue = () => { const to = rep.to; const rows = []; for (const c of CUST.values()) { const s = S.get(c.id); const w = s.ops.filter(o => !to || o.date <= to).reduce((a, o) => a + o.total, 0), p = s.pays.filter(x => !to || x.date <= to).reduce((a, x) => a + x.amount, 0); if (rep.only && w - p === 0) continue; rows.push([c.name, c.phone || '', w, p, w - p]); } rows.sort((a, b) => b[4] - a[4]); return { file: 'customers-due', title: 'العملاء والمبالغ المستحقة', sub: 'حتى ' + dshow(to || today()), cols: [{ h: 'العميل' }, { h: 'الهاتف' }, { h: 'إجمالي الشغل', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'المتبقي', n: 1 }], rows, foot: [rows.length + ' عميل', '', rows.reduce((a, r) => a + r[2], 0), rows.reduce((a, r) => a + r[3], 0), rows.reduce((a, r) => a + r[4], 0)] }; };
-  const mkPays = () => { const rows = D.payments.filter(p => !p.deleted && CUST.has(p.customer) && (!rep.from || p.date >= rep.from) && (!rep.to || p.date <= rep.to)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id); return { file: 'payments-report', title: 'تقرير المدفوعات', sub: sub(), cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'طريقة' }, { h: 'سجلها' }, { h: 'المبلغ', n: 1 }], rows: rows.map(p => [dshow(p.date), p.no, CUST.get(p.customer).name, p.method === 'transfer' ? 'تحويل' : 'كاش', uname(p.created_by), p.amount]), foot: [rows.length + ' دفعة', '', '', '', '', rows.reduce((a, p) => a + p.amount, 0)] }; };
-  const mkOps = () => { const rows = D.ops.filter(o => !o.deleted && CUST.has(o.customer) && (!rep.from || o.date >= rep.from) && (!rep.to || o.date <= rep.to)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id); return { file: 'operations-report', title: 'تقرير العمليات', sub: sub(), cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'البنود' }, { h: 'الإجمالي', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'الباقي', n: 1 }], rows: rows.map(o => { const v = OPV.get(o.id); return [dshow(o.date), o.no, CUST.get(o.customer).name, itemsText(o), o.total, v.paid, v.rem]; }), foot: [rows.length + ' عملية', '', '', '', rows.reduce((a, o) => a + o.total, 0), rows.reduce((a, o) => a + OPV.get(o.id).paid, 0), rows.reduce((a, o) => a + OPV.get(o.id).rem, 0)] }; };
+  const mkDue = () => { const to = rep.to; const rows = []; for (const c of CUST.values()) for (const ac of custAccts(c.id)) { const x = stat(c.id, ac); const w = x.ops.filter(o => !to || o.date <= to).reduce((t, o) => t + (oDir(o) === 'in' ? -o.total : o.total), 0), p = x.pays.filter(y => !to || y.date <= to).reduce((t, y) => t + (pDir(y) === 'out' ? -y.amount : y.amount), 0); if (rep.only && w - p === 0) continue; rows.push([c.name + (ac ? ' — ' + acctName(ac) : ''), c.phone || '', w, p, w - p]); } rows.sort((a, b) => b[4] - a[4]); return { file: 'customers-due', title: 'العملاء والمبالغ المستحقة', sub: 'حتى ' + dshow(to || today()) + ' — الرقم بالسالب يعني علينا ليه', cols: [{ h: 'العميل' }, { h: 'الهاتف' }, { h: 'إجمالي الشغل', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'المتبقي', n: 1 }], rows, foot: [rows.length + ' حساب', '', rows.reduce((a, r) => a + r[2], 0), rows.reduce((a, r) => a + r[3], 0), rows.reduce((a, r) => a + r[4], 0)] }; };
+  const mkPays = () => { const rows = D.payments.filter(p => !p.deleted && CUST.has(p.customer) && (!rep.from || p.date >= rep.from) && (!rep.to || p.date <= rep.to)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id); return { file: 'payments-report', title: 'تقرير المدفوعات', sub: sub(), cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'طريقة' }, { h: 'سجلها' }, { h: 'المبلغ', n: 1 }], rows: rows.map(p => [dshow(p.date), p.no, custLbl(p, 1), p.method === 'transfer' ? 'تحويل' : 'كاش', uname(p.created_by), pDir(p) === 'out' ? -p.amount : p.amount]), foot: [rows.length + ' دفعة', '', '', '', '', rows.reduce((a, p) => a + (pDir(p) === 'out' ? -p.amount : p.amount), 0)] }; };
+  const mkOps = () => { const rows = D.ops.filter(o => !o.deleted && CUST.has(o.customer) && (!rep.from || o.date >= rep.from) && (!rep.to || o.date <= rep.to)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id); return { file: 'operations-report', title: 'تقرير العمليات', sub: sub(), cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'البنود' }, { h: 'الإجمالي', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'الباقي', n: 1 }], rows: rows.map(o => { const v = OPV.get(o.id); return [dshow(o.date), o.no, custLbl(o, 0), itemsText(o), sg(o) * o.total, sg(o) * v.paid, sg(o) * v.rem]; }), foot: [rows.length + ' عملية', '', '', '', rows.reduce((a, o) => a + sg(o) * o.total, 0), rows.reduce((a, o) => a + sg(o) * OPV.get(o.id).paid, 0), rows.reduce((a, o) => a + sg(o) * OPV.get(o.id).rem, 0)] }; };
   const MK = { due: mkDue, pays: mkPays, ops: mkOps };
   const tabs = h('div', { class: 'tabs' }, [['due', 'العملاء والمستحقات'], ['pays', 'المدفوعات'], ['ops', 'العمليات']].map(([k, t]) => h('button', { class: rep.tab === k ? 'on' : '', 'data-k': k, onclick: () => { rep.tab = k; tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); draw(); } }, t)));
   const only = h('label', { class: 'row small', style: { gap: '6px', cursor: 'pointer' } }, h('input', { type: 'checkbox', checked: rep.only, onchange: e => { rep.only = e.target.checked; draw(); } }), 'إخفاء اللي حسابهم خالص');
@@ -434,6 +492,12 @@ function pageSettings() {
   if (!isMgr()) return out;
   const st = D.settings || {}; const co = inp({ value: st.company || '' }), ph = inp({ value: st.phone || '' }), ad = inp({ value: st.address || '' });
   out.push(h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h3', {}, 'بيانات الورشة (بتظهر في الطباعة)'), h('div', { class: 'fg' }, fld('اسم الورشة', co), fld('التليفون', ph), fld('العنوان', ad, { full: true })), h('div', { style: { marginTop: '12px' } }, busyBtn('حفظ', 'pri', async () => { await api('PUT', '/api/settings', { company: co.value, phone: ph.value, address: ad.value }); toast('تم الحفظ', 'ok'); await load(); render(); }))));
+  // أنواع الحسابات
+  const nt = inp({ placeholder: 'مثال: حديد، أوراق، نقل', style: { flex: '1', minWidth: '0', padding: '11px 12px', border: '1px solid var(--line)', borderRadius: '12px', minHeight: '46px' } });
+  out.push(h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h3', {}, 'أنواع الحسابات'), h('p', { class: 'small mut', style: { marginTop: 0 } }, 'للعملاء اللي بينك وبينهم أكتر من تعامل (زي حديد أو أوراق). كل نوع بيبقى حساب منفصل جوه صفحة العميل، ومش بيدخل في حساب «الشغل». العملاء العاديين مش هيتغير عندهم حاجة.'),
+    h('div', { class: 'list' }, h('div', { class: 'it' }, h('div', { class: 'tx' }, h('b', {}, 'الشغل'), h('span', { class: 'small mut' }, 'الحساب الأساسي لكل العملاء')), h('span', { class: 'badge b-mut' }, 'أساسي')),
+      [...ATYPES.values()].map(t => h('div', { class: 'it' }, h('div', { class: 'tx' }, h('b', {}, t.name), h('span', { class: 'small mut' }, t.active === false ? 'موقوف (مش هيظهر في حسابات جديدة)' : 'شغال')), h('button', { class: 'btn sm', onclick: async () => { const ni = inp({ value: t.name }); const m = modal({ title: 'تعديل نوع الحساب', body: fld('الاسم', ni), foot: [busyBtn('حفظ', 'pri', async () => { await api('PUT', '/api/accts/' + t.id, { name: ni.value, active: t.active !== false }); m.close(); toast('تم', 'ok'); await load(); render(); })] }); } }, ic('edit')), busyBtn(t.active === false ? 'تشغيل' : 'إيقاف', 'sm' + (t.active === false ? '' : ' bad'), async () => { await api('PUT', '/api/accts/' + t.id, { name: t.name, active: t.active === false }); await load(); render(); })))),
+    h('div', { class: 'row', style: { marginTop: '10px', flexWrap: 'nowrap' } }, nt, busyBtn('＋ إضافة', 'pri', async () => { await api('POST', '/api/accts', { name: nt.value }); toast('تم إضافة الحساب', 'ok'); await load(); render(); }))));
   const bl = h('div', { class: 'mut' }, 'جارٍ التحميل…');
   const loadB = () => api('GET', '/api/backups').then(r => { bl.innerHTML = ''; bl.className = ''; bl.appendChild(h('p', { class: 'small mut' }, 'السيرفر بياخد نسخة كاملة كل 24 ساعة تلقائيًا ويحتفظ بآخر ' + r.keep + ' نسخة داخل قاعدة البيانات.')); if (!r.list.length) bl.appendChild(h('div', { class: 'empty' }, 'لسه مفيش نسخ')); else bl.appendChild(h('div', { class: 'tw' }, h('table', {}, h('tbody', {}, r.list.slice(0, 10).map(s => h('tr', {}, h('td', { class: 'small' }, h('span', { class: 'num' }, tshow(s.at))), h('td', {}, s.label), h('td', { class: 'n small' }, Math.ceil(s.bytes / 1024) + ' KB'), h('td', {}, h('button', { class: 'btn sm', onclick: async () => { try { const d = await api('GET', '/api/backups/' + s.id); download('ledger-backup-' + s.at.slice(0, 10) + '.json', new Blob([JSON.stringify(d)], { type: 'application/json' })); } catch (e) { toast(e.message, 'err'); } } }, 'تنزيل')))))))); }).catch(e => { bl.textContent = e.message; });
   const file = h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; let d; try { d = JSON.parse(await f.text()); } catch (x) { return toast('الملف مش نسخة صحيحة', 'err'); } if (!d || d.app !== 'workshop-ledger') return toast('الملف ده مش نسخة من الدفتر', 'err'); if (!(await confirmDlg('هيتم استبدال كل العملاء والعمليات والدفعات الحالية بالنسخة اللي بتاريخ ' + tshow(d.at) + ' (' + d.rows.customers.length + ' عميل). السيرفر هياخد نسخة من الوضع الحالي قبل الاستبدال. متأكد؟', 'استعادة', true))) return; try { await api('POST', '/api/restore', { data: d }); toast('تمت الاستعادة', 'ok'); await load(); render(); } catch (x) { toast(x.message, 'err'); } } });

@@ -6,7 +6,7 @@ const PORT = Number(process.env.PORT || 8080);
 const PUB = fs.existsSync(path.join(__dirname, 'public', 'index.html')) ? path.join(__dirname, 'public') : __dirname;   // يعمل سواء الملفات في public/ أو بجوار السيرفر
 const STATIC = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest', '/sw.js': 'sw.js', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png', '/icon-maskable-512.png': 'icon-maskable-512.png', '/apple-touch-icon.png': 'apple-touch-icon.png' };
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
-const TABLES = ['users', 'customers', 'ops', 'payments', 'audit'];
+const TABLES = ['users', 'customers', 'ops', 'payments', 'audit', 'acct_types'];
 const SNAP_KEEP = 30, SNAP_EVERY = 24 * 3600 * 1000;
 
 // ---------------- التخزين ----------------
@@ -148,6 +148,11 @@ function items(list) {
 }
 const live = r => r && !r.deleted;
 const custOf = id => { const c = T.customers.get(Number(id)); if (!live(c)) throw new E('العميل غير موجود'); return c; };
+// الحسابات: 0 = «الشغل» (الأساسي)، وأي رقم تاني = نوع حساب يضيفه المدير (حديد، أوراق…)
+const acctOf = (v, allowInactive) => { const n = Number(v) || 0; if (!n) return 0; const t = T.acct_types.get(n); if (!t || t.deleted || (!allowInactive && t.active === false)) throw new E('نوع الحساب غير موجود أو موقوف'); return n; };
+const acctName = n => n ? ((T.acct_types.get(n) || {}).name || 'حساب') : 'الشغل';
+const opDir = v => v === 'in' ? 'in' : 'out';      // out = هو أخد مني (عليه) ، in = أنا أخدت منه (ليه)
+const payDir = v => v === 'out' ? 'out' : 'in';    // in = هو دفع لي ، out = أنا دفعت له
 const linkedPaid = (opId, exceptPay) => all('payments').filter(p => live(p) && p.op === opId && p.id !== exceptPay).reduce((a, p) => a + p.amount, 0);
 const stamp = (u, row, isNew) => { const t = nowIso(); if (isNew) { row.created_at = t; row.created_by = u.id; } row.updated_at = t; row.updated_by = u.id; return row; };
 const aud = (u, action, t, rid, desc, extra) => ({ t: 'audit', row: Object.assign({ id: nid('audit'), at: nowIso(), user: u ? u.id : null, uname: u ? u.name : 'النظام', action, t, rid, desc }, extra || {}) });
@@ -179,7 +184,7 @@ H['POST /api/login'] = async (u0, b, req) => {
 };
 H['GET /api/data'] = async u => {
   const users = all('users').map(x => ({ id: x.id, name: x.name, role: x.role, active: x.active }));
-  return { ver: meta.ver, today: today(), settings: meta.settings, me: pubUser(u), users, customers: all('customers'), ops: all('ops'), payments: all('payments') };
+  return { ver: meta.ver, today: today(), settings: meta.settings, me: pubUser(u), users, customers: all('customers'), ops: all('ops'), payments: all('payments'), acct_types: all('acct_types').filter(t => !t.deleted) };
 };
 H['GET /api/ver'] = async () => ({ ver: meta.ver });
 
@@ -204,16 +209,20 @@ H['POST /api/customers/:id/delete'] = async (u, b, req, id) => {
 H['POST /api/ops'] = async (u, b) => {
   need(u, 'create'); const c = custOf(b.customer); const its = items(b.items); const total = its.reduce((a, i) => a + i.total, 0);
   const paid = b.paid === '' || b.paid == null ? 0 : money(b.paid, 'المدفوع'); if (paid > total) throw new E('المدفوع أكبر من إجمالي العملية');
-  const d = date(b.date); const op = stamp(u, { id: nid('ops'), no: nid('op_no'), customer: c.id, date: d, items: its, total, notes: str(b.notes, 1000) }, true);
-  const ch = [{ t: 'ops', row: op }, aud(u, 'create', 'ops', op.id, 'عملية رقم ' + op.no + ' للعميل ' + c.name + ' بقيمة ' + fm(total))];
-  if (paid > 0) { const p = stamp(u, { id: nid('payments'), no: nid('pay_no'), customer: c.id, op: op.id, date: d, amount: paid, notes: 'مدفوع مع العملية ' + op.no }, true); ch.push({ t: 'payments', row: p }, aud(u, 'create', 'payments', p.id, 'دفعة ' + fm(paid) + ' من ' + c.name + ' مع العملية ' + op.no)); }
+  const d = date(b.date); const acct = acctOf(b.acct), dir = opDir(b.dir);
+  const op = stamp(u, { id: nid('ops'), no: nid('op_no'), customer: c.id, acct, dir, date: d, items: its, total, notes: str(b.notes, 1000) }, true);
+  const tag = (acct ? ' [' + acctName(acct) + ']' : '') + (dir === 'in' ? ' (أنا أخدت منه)' : '');
+  const ch = [{ t: 'ops', row: op }, aud(u, 'create', 'ops', op.id, 'عملية رقم ' + op.no + tag + ' للعميل ' + c.name + ' بقيمة ' + fm(total))];
+  if (paid > 0) { const pd = dir === 'in' ? 'out' : 'in'; const p = stamp(u, { id: nid('payments'), no: nid('pay_no'), customer: c.id, acct, dir: pd, op: op.id, date: d, amount: paid, notes: 'مدفوع مع العملية ' + op.no }, true); ch.push({ t: 'payments', row: p }, aud(u, 'create', 'payments', p.id, (pd === 'out' ? 'دفعة ' + fm(paid) + ' مني لـ ' : 'دفعة ' + fm(paid) + ' من ') + c.name + ' مع العملية ' + op.no + tag)); }
   await commit(ch); return { id: op.id, no: op.no };
 };
 H['PUT /api/ops/:id'] = async (u, b, req, id) => {
   need(u, 'edit'); const o = T.ops.get(Number(id)); if (!live(o)) throw new E('العملية غير موجودة');
   const its = items(b.items); const total = its.reduce((a, i) => a + i.total, 0); const lp = linkedPaid(o.id);
   if (total < lp) throw new E('إجمالي العملية أقل من المدفوع عليها (' + fm(lp) + '). عدّل الدفعة أولًا');
-  const row = stamp(u, Object.assign({}, o, { date: date(b.date), items: its, total, notes: str(b.notes, 1000) }));
+  const patch = { date: date(b.date), items: its, total, notes: str(b.notes, 1000) };
+  if (b.dir !== undefined || b.acct !== undefined) { const nd = b.dir !== undefined ? opDir(b.dir) : (o.dir || 'out'), na = b.acct !== undefined ? acctOf(b.acct, (o.acct || 0) === (Number(b.acct) || 0)) : (o.acct || 0); if ((nd !== (o.dir || 'out') || na !== (o.acct || 0)) && lp > 0) throw new E('العملية عليها دفعات، مينفعش تغيّر الحساب أو الاتجاه. عدّل الدفعات الأول'); patch.dir = nd; patch.acct = na; }
+  const row = stamp(u, Object.assign({}, o, patch));
   await commit([{ t: 'ops', row }, aud(u, 'update', 'ops', o.id, 'تعديل العملية ' + o.no + (o.total !== total ? ': الإجمالي من ' + fm(o.total) + ' إلى ' + fm(total) : ''), { reason: str(b.reason, 300), before: { date: o.date, total: o.total, items: o.items }, after: { date: row.date, total, items: its } })]); return { id: o.id };
 };
 H['POST /api/ops/:id/delete'] = async (u, b, req, id) => {
@@ -228,14 +237,15 @@ H['POST /api/ops/:id/delete'] = async (u, b, req, id) => {
 
 function payBody(u, b, self) {
   const c = custOf(b.customer != null ? b.customer : self.customer); const amount = money(b.amount, 'المبلغ'); if (!amount) throw new E('اكتب المبلغ المدفوع');
-  let op = b.op ? Number(b.op) : null;
-  if (op) { const o = T.ops.get(op); if (!live(o) || o.customer !== c.id) throw new E('العملية غير صحيحة'); const rem = o.total - linkedPaid(op, self && self.id); if (amount > rem) throw new E('المبلغ أكبر من الباقي على العملية ' + o.no + ' (' + fm(rem) + '). اختار «على الحساب» لو دفع زيادة'); }
-  return { customer: c.id, op, amount, date: date(b.date), notes: str(b.notes, 500), method: b.method === 'transfer' ? 'transfer' : 'cash', cname: c.name };
+  let op = b.op ? Number(b.op) : null; let acct, dir;
+  if (op) { const o = T.ops.get(op); if (!live(o) || o.customer !== c.id) throw new E('العملية غير صحيحة'); acct = o.acct || 0; dir = (o.dir || 'out') === 'in' ? 'out' : 'in'; const rem = o.total - linkedPaid(op, self && self.id); if (amount > rem) throw new E('المبلغ أكبر من الباقي على العملية ' + o.no + ' (' + fm(rem) + '). اختار «على الحساب» لو دفع زيادة'); }
+  if (!op) { acct = acctOf(b.acct !== undefined ? b.acct : (self ? self.acct : 0), self && (self.acct || 0) === (Number(b.acct) || 0)); dir = payDir(b.dir !== undefined ? b.dir : (self ? self.dir : 'in')); }
+  return { customer: c.id, op, acct, dir, amount, date: date(b.date), notes: str(b.notes, 500), method: b.method === 'transfer' ? 'transfer' : 'cash', cname: c.name };
 }
 H['POST /api/payments'] = async (u, b) => {
   need(u, 'create'); const v = payBody(u, b, null); const cname = v.cname; delete v.cname;
   const row = stamp(u, Object.assign({ id: nid('payments'), no: nid('pay_no') }, v), true);
-  await commit([{ t: 'payments', row }, aud(u, 'create', 'payments', row.id, 'دفعة ' + fm(row.amount) + ' من ' + cname)]); return { id: row.id, no: row.no };
+  await commit([{ t: 'payments', row }, aud(u, 'create', 'payments', row.id, (row.dir === 'out' ? 'دفعة ' + fm(row.amount) + ' مني لـ ' : 'دفعة ' + fm(row.amount) + ' من ') + cname + (row.acct ? ' [' + acctName(row.acct) + ']' : ''))]); return { id: row.id, no: row.no };
 };
 H['PUT /api/payments/:id'] = async (u, b, req, id) => {
   need(u, 'edit'); const p = T.payments.get(Number(id)); if (!live(p)) throw new E('الدفعة غير موجودة');
@@ -249,6 +259,9 @@ H['POST /api/payments/:id/delete'] = async (u, b, req, id) => {
   await commit([{ t: 'payments', row: stamp(u, Object.assign({}, p, { deleted: true, del_reason: reason, del_by: u.id, del_at: nowIso() })) }, aud(u, 'delete', 'payments', p.id, 'حذف الدفعة ' + p.no + ' بقيمة ' + fm(p.amount), { reason, before: { amount: p.amount, date: p.date } })]); return { ok: true };
 };
 
+// ---- أنواع الحسابات (حديد، أوراق…) ----
+H['POST /api/accts'] = async (u, b) => { if (u.role !== 'manager') throw new E('للمدير فقط', 403); const name = str(b.name, 40); if (!name) throw new E('اكتب اسم الحساب (مثال: حديد)'); if (name === 'الشغل' || all('acct_types').some(t => !t.deleted && t.name === name)) throw new E('الاسم ده موجود'); const row = stamp(u, { id: nid('acct_types'), name, active: true }, true); await commit([{ t: 'acct_types', row }, aud(u, 'create', 'acct_types', row.id, 'إضافة نوع حساب: ' + name)]); return { id: row.id }; };
+H['PUT /api/accts/:id'] = async (u, b, req, id) => { if (u.role !== 'manager') throw new E('للمدير فقط', 403); const t = T.acct_types.get(Number(id)); if (!t || t.deleted) throw new E('غير موجود'); const name = str(b.name, 40) || t.name; if (name === 'الشغل' || all('acct_types').some(x => !x.deleted && x.id !== t.id && x.name === name)) throw new E('الاسم ده موجود'); const row = stamp(u, Object.assign({}, t, { name, active: b.active !== false })); await commit([{ t: 'acct_types', row }, aud(u, 'update', 'acct_types', t.id, 'تعديل نوع الحساب: ' + t.name + (name !== t.name ? ' ← ' + name : '') + (row.active ? '' : ' (موقوف)'))]); return { ok: true }; };
 // ---- المستخدمون والإعدادات (المدير فقط) ----
 const mgr = u => { if (!isMgr(u)) throw new E('هذه الصفحة للمدير فقط', 403); };
 H['GET /api/users'] = async u => { mgr(u); return { users: all('users').map(pubUser) }; };
@@ -281,7 +294,7 @@ H['GET /api/backups/:id'] = async (u, b, req, id) => { mgr(u); const s = await p
 H['GET /api/backup'] = async u => { mgr(u); return dataSnapshot(); };
 H['POST /api/restore'] = async (u, b) => {
   mgr(u); const d = b && b.data; if (!d || d.app !== 'workshop-ledger' || !d.rows) throw new E('الملف ليس نسخة احتياطية من هذا النظام');
-  const pick = ['customers', 'ops', 'payments']; for (const t of pick) if (!Array.isArray(d.rows[t]) || d.rows[t].some(r => !r || !Number.isInteger(r.id))) throw new E('ملف النسخة تالف');
+  const pick = ['customers', 'ops', 'payments'].concat(Array.isArray(d.rows.acct_types) ? ['acct_types'] : []); for (const t of pick) if (!Array.isArray(d.rows[t]) || d.rows[t].some(r => !r || !Number.isInteger(r.id))) throw new E('ملف النسخة تالف');
   await takeSnapshot('قبل الاستعادة');
   await persist.replaceRows(pick, d.rows);
   for (const t of pick) { T[t].clear(); for (const r of d.rows[t]) T[t].set(r.id, r); meta.seq[t] = Math.max(meta.seq[t] || 0, ...d.rows[t].map(r => r.id), 0); }
