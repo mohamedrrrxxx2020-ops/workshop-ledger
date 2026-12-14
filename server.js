@@ -289,6 +289,31 @@ H['POST /api/restore'] = async (u, b) => {
   await commit([aud(u, 'restore', 'backup', null, 'استعادة نسخة احتياطية بتاريخ ' + d.at + ' (' + d.rows.customers.length + ' عميل)')]); return { ok: true };
 };
 
+// ---- النسخ التلقائي على كمبيوتر الورشة: مفتاح خاص لا يفعل شيئًا إلا تنزيل نسخة ----
+const sha = x => crypto.createHash('sha256').update(String(x)).digest('hex');
+const bk = () => (meta.backup = meta.backup || {});
+function backupKeyOk(k) {
+  k = String(k || '').trim(); if (k.length < 20) return false; const b = bk();
+  if (b.key_hash && safeEq(sha(k), b.key_hash)) return true;
+  return !!(process.env.BACKUP_KEY && !b.env_off && safeEq(k, process.env.BACKUP_KEY));
+}
+const pullHits = new Map();
+function pullGuard(req) { const ip = ipOf(req); const x = pullHits.get(ip) || { n: 0, bad: 0, t: Date.now() }; if (Date.now() - x.t > 3600000) { x.n = 0; x.bad = 0; x.t = Date.now(); } pullHits.set(ip, x); if (x.bad >= 10 || x.n >= 30) throw new E('محاولات كثيرة، حاول بعد ساعة', 429); x.n++; return x; }
+async function saveMetaOnly() { await persist.save([], { meta }); }
+H['GET /api/pull-backup'] = async (u, b, req) => {
+  const g = pullGuard(req); if (!backupKeyOk(req.headers['x-backup-key'])) { g.bad++; throw new E('مفتاح النسخ غير صحيح أو موقوف', 403); }
+  const snap = dataSnapshot(); const body = JSON.stringify(snap);
+  bk().last_pull = { at: nowIso(), ip: ipOf(req), bytes: body.length }; await lock(saveMetaOnly);
+  return { __raw: body, __sha: crypto.createHash('sha256').update(body).digest('hex') };
+};
+H['POST /api/pull-backup/done'] = async (u, b, req) => {
+  const g = pullGuard(req); if (!backupKeyOk(req.headers['x-backup-key'])) { g.bad++; throw new E('مفتاح النسخ غير صحيح', 403); }
+  bk().last_done = { at: nowIso(), file: str(b.file, 120), bytes: Number(b.bytes) || 0, kept: Number(b.kept) || 0, host: str(b.host, 60) }; await saveMetaOnly(); return { ok: true };
+};
+H['GET /api/backup-key'] = async u => { mgr(u); const x = bk(); return { active: !!(x.key_hash || (process.env.BACKUP_KEY && !x.env_off)), created_at: x.key_at || null, last_pull: x.last_pull || null, last_done: x.last_done || null }; };
+H['POST /api/backup-key/new'] = async u => { mgr(u); const key = crypto.randomBytes(24).toString('hex'); const x = bk(); x.key_hash = sha(key); x.key_at = nowIso(); x.env_off = true; await commit([aud(u, 'update', 'backup', null, 'عمل مفتاح جديد للنسخ التلقائي على الكمبيوتر (القديم اتلغى)')]); return { key }; };
+H['POST /api/backup-key/off'] = async u => { mgr(u); const x = bk(); x.key_hash = null; x.env_off = true; await commit([aud(u, 'update', 'backup', null, 'إيقاف مفتاح النسخ التلقائي على الكمبيوتر')]); return { ok: true }; };
+
 // ---------------- HTTP ----------------
 function headers(req, type) {
   const h = { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
@@ -302,19 +327,20 @@ function send(req, res, status, body) {
   res.writeHead(status, h); res.end(buf);
 }
 const readBody = (req, max) => new Promise((ok, no) => { const ch = []; let n = 0; req.on('data', c => { n += c.length; if (n > max) { no(new E('الطلب كبير جدًا', 413)); req.destroy(); } else ch.push(c); }); req.on('end', () => { try { ok(ch.length ? JSON.parse(Buffer.concat(ch).toString('utf8')) : {}); } catch (e) { no(new E('بيانات غير صحيحة')); } }); req.on('error', no); });
-const OPEN = new Set(['POST /api/setup', 'POST /api/login']);
+const OPEN = new Set(['POST /api/setup', 'POST /api/login', 'GET /api/pull-backup', 'POST /api/pull-backup/done']);
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const p = url.pathname;
   try {
     if (p === '/api/ping') return send(req, res, 200, { ok: booted, error: bootErr, setup: T.users.size > 0, company: meta.settings.company, needCode: !!process.env.SETUP_CODE });
     if (p.startsWith('/api/')) {
       if (!booted) return send(req, res, 503, { error: 'السيرفر بيبدأ، حاول بعد ثواني' });
-      let key = req.method + ' ' + p, id = null; if (!H[key]) { const m = p.match(/^(\/api\/[a-z]+)\/(\d+)(\/[a-z]+)?$/); if (m) { key = req.method + ' ' + m[1] + '/:id' + (m[3] || ''); id = Number(m[2]); } }
+      let key = req.method + ' ' + p, id = null; if (!H[key] && /^\/api\/[a-z-]+\/[a-z]+$/.test(p)) key = req.method + ' ' + p; if (!H[key]) { const m = p.match(/^(\/api\/[a-z]+)\/(\d+)(\/[a-z]+)?$/); if (m) { key = req.method + ' ' + m[1] + '/:id' + (m[3] || ''); id = Number(m[2]); } }
       const fn = H[key]; if (!fn) return send(req, res, 404, { error: 'غير موجود' });
       if (req.method !== 'GET' && req.headers['content-type'] && !/application\/json/.test(req.headers['content-type'])) return send(req, res, 415, { error: 'نوع غير مدعوم' });
       const user = OPEN.has(key) ? null : auth(req); if (!OPEN.has(key) && !user) return send(req, res, 401, { error: 'انتهت الجلسة، سجّل الدخول من جديد' });
       const body = req.method === 'GET' ? {} : await readBody(req, key === 'POST /api/restore' ? 40e6 : 2e6);
       const out = req.method === 'GET' ? await fn(user, body, req, id) : await lock(() => fn(user && T.users.get(user.id), body, req, id));
+      if (out && out.__raw) { const hh = headers(req, 'application/json; charset=utf-8'); hh['Cache-Control'] = 'no-store'; hh['X-Backup-Sha256'] = out.__sha; res.writeHead(200, hh); return res.end(out.__raw); }
       return send(req, res, 200, out);
     }
     const f = STATIC[p]; if (!f || req.method !== 'GET') { res.writeHead(404, headers(req, 'text/plain; charset=utf-8')); return res.end('غير موجود'); }
