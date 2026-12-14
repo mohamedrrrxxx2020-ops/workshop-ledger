@@ -127,10 +127,46 @@ tr.click{cursor:pointer}
 /* التطبيق */
 .install-hint{display:none}
 @media (display-mode: standalone){.main{padding-top:calc(14px + env(safe-area-inset-top))}}
+
+/* ===== الصفحة الرئيسية ===== */
+.dash-hero{position:relative;overflow:hidden;display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:22px 24px;border-radius:22px;margin-bottom:16px;color:#fff;background:linear-gradient(120deg,#312e81 0%,#4f46e5 45%,#0ea5e9 100%);box-shadow:0 14px 40px rgba(79,70,229,.28)}
+.dash-hero::before{content:'';position:absolute;inset:auto -60px -90px auto;width:260px;height:260px;border-radius:50%;background:rgba(255,255,255,.08)}
+.dash-hero::after{content:'';position:absolute;inset:-70px auto auto 30%;width:180px;height:180px;border-radius:50%;background:rgba(255,255,255,.06)}
+.dh-txt{flex:1;min-width:200px;position:relative;z-index:1}.dash-hero h1{margin:2px 0 4px;font-size:1.6rem;color:#fff}
+.dh-date{font-size:.85rem;opacity:.85;font-weight:600}.dh-sub{font-size:.92rem;opacity:.9}
+.dash-hero .qa{position:relative;z-index:1}
+.dash-hero .qa .btn{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);color:#fff;backdrop-filter:blur(6px)}
+.dash-hero .qa .btn:hover{background:rgba(255,255,255,.26);box-shadow:0 8px 22px rgba(0,0,0,.15)}
+.dash-hero .qa .btn.pri{background:#fff;color:#4338ca;border-color:#fff}
+.is-dash .kpi{border:0;box-shadow:0 1px 2px rgba(15,23,42,.05),0 10px 30px rgba(15,23,42,.07)}
+.is-dash .kpi::before{content:'';position:absolute;top:0;right:0;left:0;height:4px}
+.is-dash .t-pri::before{background:linear-gradient(90deg,#818cf8,#4f46e5)}.is-dash .t-bad::before{background:linear-gradient(90deg,#fca5a5,#dc2626)}.is-dash .t-ok::before{background:linear-gradient(90deg,#6ee7b7,#059669)}.is-dash .t-sky::before{background:linear-gradient(90deg,#7dd3fc,#0284c7)}
+.is-dash .kpi .ic{border-radius:14px}.is-dash .t-pri .ic{background:linear-gradient(135deg,#eef2ff,#e0e7ff)}.is-dash .t-bad .ic{background:linear-gradient(135deg,#fef2f2,#fee2e2)}.is-dash .t-ok .ic{background:linear-gradient(135deg,#ecfdf5,#d1fae5)}.is-dash .t-sky .ic{background:linear-gradient(135deg,#f0f9ff,#e0f2fe)}
+.is-dash .kpi .v{font-size:1.8rem}.is-dash .t-pri .v{color:#3730a3}.is-dash .t-sky .v{color:#075985}
+.dcard{border:0;box-shadow:0 1px 2px rgba(15,23,42,.05),0 10px 30px rgba(15,23,42,.06)}
+.dcard h3{display:flex;align-items:center;gap:10px}.hic{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;flex:none}.hic svg{width:18px;height:18px}
+.dcard .list .it{border-radius:12px;padding:10px 8px;transition:background .15s}.dcard .list .it:hover{background:#f7f8ff}
+.late-hint{border:1px solid #fde68a;background:linear-gradient(90deg,#fffbeb,#fff)}
+/* ===== إخفاء المبالغ ===== */
+.privacy .money,.privacy .badge,.privacy .kpi .v,.privacy .kpi .s,.privacy .chart,.privacy .late-hint .small,.privacy .dh-sub{filter:blur(8px);transition:filter .2s;user-select:none}
+.privacy .chip .badge,.privacy .md .money,.privacy .md .badge{filter:none}
+.privacy .peek{filter:none!important}
+.privtop{display:none}
+.privside{margin:10px 0 0;background:rgba(255,255,255,.12)!important;color:#fff!important;border-color:transparent!important;justify-content:flex-start}
+/* ===== عرض العميل ===== */
+.btn.view{background:#0f172a;color:#fff;border-color:transparent}
+.cview{max-width:860px;margin:0 auto;padding:14px 12px 40px}
+.cv-head{padding:18px 20px;border-radius:22px;color:#fff;background:linear-gradient(120deg,#312e81,#4f46e5 55%,#0ea5e9);box-shadow:0 14px 40px rgba(79,70,229,.25)}
+.cv-head h1{margin:14px 0 2px;font-size:1.6rem;color:#fff}.cv-head .btn{background:rgba(255,255,255,.18);color:#fff;border-color:rgba(255,255,255,.3)}
 /* الموبايل */
 @media (max-width:1100px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:900px){
   .install-hint{display:block}
+  .privtop{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;border:1px solid var(--line);background:#fff;font-size:1.15rem;cursor:pointer;flex:none;order:-1}.privtop.on{background:#0f172a;border-color:#0f172a}
+  .dh-txt{display:flex;flex-direction:column}.dh-txt .privtop{position:absolute;left:0;top:0;background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.3)}
+  .dash-hero{padding:18px 16px;border-radius:20px}.dash-hero h1{font-size:1.3rem}.dash-hero .qa .btn.big{min-height:72px}
+  .is-dash .kpi .v{font-size:1.3rem}
+  .cview{padding:10px 8px 40px}
   .side{display:none}.main{padding:14px 12px 96px}
   .mob{display:flex;position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);z-index:40;padding:6px 6px calc(6px + env(safe-area-inset-bottom));justify-content:space-around;box-shadow:0 -6px 20px rgba(15,23,42,.06)}
   .mob a,.mob button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:.72rem;font-weight:700;color:var(--mut);background:none;border:0;padding:4px 0;cursor:pointer}

@@ -341,6 +341,8 @@ function send(req, res, status, body) {
 }
 const readBody = (req, max) => new Promise((ok, no) => { const ch = []; let n = 0; req.on('data', c => { n += c.length; if (n > max) { no(new E('الطلب كبير جدًا', 413)); req.destroy(); } else ch.push(c); }); req.on('end', () => { try { ok(ch.length ? JSON.parse(Buffer.concat(ch).toString('utf8')) : {}); } catch (e) { no(new E('بيانات غير صحيحة')); } }); req.on('error', no); });
 const OPEN = new Set(['POST /api/setup', 'POST /api/login', 'GET /api/pull-backup', 'POST /api/pull-backup/done']);
+// الملفات الثابتة بتتقرا وتتضغط مرة واحدة بس (أسرع)
+const SCACHE = new Map(); function staticFile(f) { let e = SCACHE.get(f); if (!e) { const raw = fs.readFileSync(path.join(PUB, f)); e = { raw, gz: raw.length > 1024 ? zlib.gzipSync(raw, { level: 9 }) : null, etag: '"' + crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) + '"' }; SCACHE.set(f, e); } return e; }
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); const p = url.pathname;
   try {
@@ -357,9 +359,10 @@ const server = http.createServer(async (req, res) => {
       return send(req, res, 200, out);
     }
     const f = STATIC[p]; if (!f || req.method !== 'GET') { res.writeHead(404, headers(req, 'text/plain; charset=utf-8')); return res.end('غير موجود'); }
-    const file = path.join(PUB, f); const h = headers(req, MIME[path.extname(f)]); h['Cache-Control'] = 'no-cache';
-    let buf = fs.readFileSync(file); if (f.endsWith('.png')) h['Cache-Control'] = 'public, max-age=604800'; if (!f.endsWith('.png') && /gzip/.test(req.headers['accept-encoding'] || '') && buf.length > 1024) { buf = zlib.gzipSync(buf); h['Content-Encoding'] = 'gzip'; }
-    res.writeHead(200, h); res.end(buf);
+    const h = headers(req, MIME[path.extname(f)]); h['Cache-Control'] = 'no-cache';
+    const ent = staticFile(f); h['ETag'] = ent.etag; if (req.headers['if-none-match'] === ent.etag) { res.writeHead(304, h); return res.end(); }
+    let buf = ent.raw; if (!f.endsWith('.png') && ent.gz && /gzip/.test(req.headers['accept-encoding'] || '')) { h['Content-Encoding'] = 'gzip'; h['Vary'] = 'Accept-Encoding'; buf = ent.gz; } if (f.endsWith('.png')) h['Cache-Control'] = 'public, max-age=604800';
+    res.writeHead(200, h); return res.end(buf);
   } catch (e) {
     const st = e.status || 500; if (st === 500) console.error(e);
     send(req, res, st, { error: st === 500 ? 'حصل خطأ في السيرفر، والبيانات لم تتغير. حاول مرة أخرى' : e.message });
