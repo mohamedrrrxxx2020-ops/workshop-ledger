@@ -136,6 +136,63 @@ function printReport(rep, pdf) {
 const repXlsx = rep => xlsx(rep.title, [rep.cols.map(c => c.h)].concat(rep.rows.map(r => r.map((v, i) => typeof v === 'number' && rep.cols[i].n ? v / 100 : v))).concat(rep.foot ? [rep.foot.map(v => typeof v === 'number' ? v / 100 : v)] : []), rep.file);
 const repBtns = repFn => h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: () => printReport(repFn()) }, ic('print'), 'طباعة'), h('button', { class: 'btn sm', onclick: () => printReport(repFn(), true) }, 'PDF'), h('button', { class: 'btn sm', onclick: () => repXlsx(repFn()) }, ic('xls'), 'Excel'));
 
+
+// ================= الفواتير والواتساب =================
+P.wa = 'M3 21l1.65-4.8A8.5 8.5 0 1 1 7.8 19.6zM8.8 8.2c.2-.5.5-.5.8-.5h.5c.2 0 .4 0 .6.5l.7 1.6c.1.2.1.4 0 .6l-.5.7c-.1.2-.1.3 0 .5.6 1 1.4 1.8 2.4 2.4.2.1.4.1.5 0l.7-.6c.2-.2.4-.2.6-.1l1.6.8c.3.1.4.3.4.5 0 .4-.2 1.2-.8 1.6-.6.4-1.4.5-2.3.2a10 10 0 0 1-5.4-5c-.5-1-.4-2.1.2-3z';
+const waPhone = ph => { let d = digits(ph); if (!d) return ''; if (d.startsWith('00')) d = d.slice(2); if (d.startsWith('+')) d = d.slice(1); if (/^01\d{9}$/.test(d)) d = '2' + d; else if (/^1\d{9}$/.test(d)) d = '20' + d; return d; };
+function openWa(phone, text) { const n = waPhone(phone); const url = 'https://wa.me/' + n + '?text=' + encodeURIComponent(text); const w = window.open(url, '_blank'); if (!w) location.href = url; }
+const LINE = '━━━━━━━━━━━━';
+const payLabel = p => (p.method === 'transfer' ? 'تحويل' : 'كاش');
+function opPayments(o) {   // الدفعات اللي على العملية بتواريخها + اللي اتخصم من دفعات الحساب
+  const linked = D.payments.filter(p => !p.deleted && p.op === o.id).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  const v = OPV.get(o.id) || { paid: 0, rem: o.total }; const lsum = linked.reduce((a, p) => a + p.amount, 0);
+  return { linked, fromAcc: Math.max(0, v.paid - lsum), paid: v.paid, rem: v.rem };
+}
+function invoiceText(o) {
+  const c = CUST.get(o.customer); const st = D.settings || {}; const x = opPayments(o);
+  const L = ['*' + (st.company || 'الورشة') + '*', 'فاتورة رقم ' + o.no + ' — بتاريخ ' + dshow(o.date), 'العميل: ' + c.name, LINE];
+  o.items.forEach(i => L.push('• ' + i.desc + (i.qty !== 1 ? ' (' + i.qty + ' × ' + fm(i.price) + ')' : '') + ' = ' + fm(i.total)));
+  L.push(LINE, '*الإجمالي: ' + fm(o.total) + ' ج.م*');
+  if (x.linked.length || x.fromAcc) { L.push('المدفوع: ' + fm(x.paid)); x.linked.forEach(p => L.push('   ' + dshow(p.date) + ' : ' + fm(p.amount) + ' (' + payLabel(p) + ')')); if (x.fromAcc) L.push('   من دفعات على الحساب: ' + fm(x.fromAcc)); }
+  L.push(x.rem > 0 ? '*الباقي: ' + fm(x.rem) + ' ج.م*' : '*الفاتورة مدفوعة بالكامل ✅*');
+  if (o.notes) L.push('ملاحظات: ' + o.notes);
+  const s = S.get(c.id); if (s.bal !== x.rem) L.push(LINE, 'إجمالي الباقي على حسابك كله: ' + fm(Math.max(s.bal, 0)) + ' ج.م');
+  if (st.phone) L.push('', 'للاستفسار: ' + st.phone);
+  return L.join('\n');
+}
+function statementText(cid) {
+  const c = CUST.get(cid); const s = S.get(cid); const st = D.settings || {};
+  const L = ['*' + (st.company || 'الورشة') + '*', '*كشف حساب: ' + c.name + '*', 'حتى ' + dshow(today()), LINE, '🔧 الشغل والحاجات اللي اتاخدت:'];
+  if (!s.ops.length) L.push('لا يوجد');
+  s.ops.forEach(o => { L.push('*' + dshow(o.date) + '* — عملية ' + o.no + ' = ' + fm(o.total)); o.items.forEach(i => L.push('   • ' + i.desc + (i.qty !== 1 ? ' ×' + i.qty : '') + ' : ' + fm(i.total))); });
+  L.push(LINE, '💵 الدفعات:'); if (!s.pays.length) L.push('لا يوجد');
+  s.pays.forEach(p => L.push('*' + dshow(p.date) + '* — ' + fm(p.amount) + ' (' + payLabel(p) + ')' + (p.notes ? ' — ' + p.notes : '')));
+  L.push(LINE, 'إجمالي الشغل: ' + fm(s.work) + ' ج.م', 'إجمالي المدفوع: ' + fm(s.paid) + ' ج.م', s.bal > 0 ? '*الباقي عليك: ' + fm(s.bal) + ' ج.م*' : s.bal < 0 ? '*ليك عندنا: ' + fm(-s.bal) + ' ج.م*' : '*الحساب خالص ✅*');
+  if (st.phone) L.push('', 'للاستفسار: ' + st.phone);
+  return L.join('\n');
+}
+function printInvoice(o, pdf) {
+  const c = CUST.get(o.customer); const st = D.settings || {}; const x = opPayments(o); const pr = $('#print'); pr.innerHTML = '';
+  pr.appendChild(h('div', { class: 'ph' }, h('div', {}, h('h1', {}, st.company || 'الورشة'), h('div', {}, [st.phone, st.address].filter(Boolean).join(' — '))), h('div', { style: { textAlign: 'left' } }, h('h2', {}, 'فاتورة رقم ' + o.no), h('div', {}, 'التاريخ: ' + dshow(o.date)))));
+  pr.appendChild(h('div', { style: { margin: '8px 0 12px' } }, h('b', {}, 'العميل: ' + c.name), c.phone ? '   —   ' + c.phone : '', c.address ? h('div', {}, c.address) : null));
+  pr.appendChild(h('table', {}, h('thead', {}, h('tr', {}, ['البيان', 'العدد', 'السعر', 'الإجمالي'].map(t => h('th', {}, t)))), h('tbody', {}, o.items.map(i => h('tr', {}, h('td', {}, i.desc), h('td', { style: { textAlign: 'left' } }, String(i.qty)), h('td', { style: { textAlign: 'left' } }, fm(i.price)), h('td', { style: { textAlign: 'left' } }, fm(i.total))))), h('tfoot', {}, h('tr', {}, h('td', { colspan: 3 }, 'الإجمالي'), h('td', { style: { textAlign: 'left' } }, fm(o.total))))));
+  if (x.linked.length || x.fromAcc) pr.appendChild(h('div', { style: { marginTop: '14px' } }, h('b', {}, 'الدفعات'), h('table', { style: { marginTop: '6px' } }, h('thead', {}, h('tr', {}, ['التاريخ', 'طريقة الدفع', 'المبلغ'].map(t => h('th', {}, t)))), h('tbody', {}, x.linked.map(p => h('tr', {}, h('td', {}, dshow(p.date)), h('td', {}, payLabel(p) + (p.notes ? ' — ' + p.notes : '')), h('td', { style: { textAlign: 'left' } }, fm(p.amount)))), x.fromAcc ? h('tr', {}, h('td', {}, '—'), h('td', {}, 'من دفعات على الحساب'), h('td', { style: { textAlign: 'left' } }, fm(x.fromAcc))) : null))));
+  pr.appendChild(h('div', { class: 'psum', style: { marginTop: '14px', fontSize: '14pt' } }, h('div', {}, 'الإجمالي: ' + fm(o.total)), h('div', {}, 'المدفوع: ' + fm(x.paid)), h('div', {}, 'الباقي: ' + fm(x.rem))));
+  if (o.notes) pr.appendChild(h('p', {}, 'ملاحظات: ' + o.notes));
+  pr.appendChild(h('p', { style: { fontSize: '9pt', marginTop: '18px' } }, 'سجّلها ' + uname(o.created_by) + ' في ' + tshow(o.created_at) + ' — طُبعت ' + tshow(new Date().toISOString())));
+  if (pdf) toast('من نافذة الطباعة اختار «حفظ كملف PDF»', 'ok'); setTimeout(() => window.print(), pdf ? 600 : 50);
+}
+const waPrev = txt => h('div', { class: 'wa-prev' }, txt.split('\n').map(line => h('div', {}, line.split(/(\*[^*\n]+\*)/).map(part => /^\*[^*]+\*$/.test(part) ? h('b', {}, part.slice(1, -1)) : part), line ? null : '\u00a0')));
+function invoiceDlg(o) {
+  const c = CUST.get(o.customer); const txt = invoiceText(o);
+  const m = modal({ title: 'فاتورة رقم ' + o.no, body: [waPrev(txt), c.phone ? null : h('p', { class: 'small mut' }, 'العميل مالوش رقم متسجل، الواتساب هيفتح وتختار انت الشخص.')],
+    foot: [h('button', { class: 'btn wa big', onclick: () => { openWa(c.phone, txt); m.close(); } }, ic('wa'), 'إرسال واتساب'), h('button', { class: 'btn', onclick: () => { m.close(); printInvoice(o); } }, ic('print'), 'طباعة'), h('button', { class: 'btn', onclick: () => { m.close(); printInvoice(o, true); } }, 'PDF')] });
+}
+function statementWaDlg(cid) {
+  const c = CUST.get(cid); const txt = statementText(cid);
+  const m = modal({ title: 'كشف حساب ' + c.name, body: [waPrev(txt), c.phone ? null : h('p', { class: 'small mut' }, 'العميل مالوش رقم متسجل، الواتساب هيفتح وتختار انت الشخص.')],
+    foot: [h('button', { class: 'btn wa big', onclick: () => { openWa(c.phone, txt); m.close(); } }, ic('wa'), 'إرسال واتساب'), h('button', { class: 'btn', onclick: async () => { try { await navigator.clipboard.writeText(txt); toast('اتنسخ', 'ok'); } catch (e) { toast('مقدرتش أنسخ', 'err'); } } }, 'نسخ النص')] });
+}
 // ================= النوافذ: عميل / عملية / دفعة =================
 function customerDlg(c, after, preset) {
   const name = inp({ value: c ? c.name : (preset || ''), placeholder: 'مثال: أحمد محمد' }), phone = inp({ value: c ? c.phone : '', inputmode: 'tel', placeholder: '01xxxxxxxxx' }), addr = inp({ value: c ? c.address : '' }), notes = h('textarea', { value: c ? c.notes : '' });
@@ -277,7 +334,7 @@ function opCard(o) {
     can('edit') ? h('button', { class: 'btn sm', onclick: () => opDlg(null, o) }, ic('edit'), 'تعديل') : null, can('delete') ? h('button', { class: 'btn sm bad', onclick: () => delOp(o) }, ic('trash')) : null),
     h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'البيان'), h('th', { class: 'n' }, 'العدد'), h('th', { class: 'n' }, 'السعر'), h('th', { class: 'n' }, 'الإجمالي'))), h('tbody', {}, o.items.map(i => h('tr', {}, h('td', {}, i.desc), h('td', { class: 'n' }, h('span', { class: 'num' }, String(i.qty))), h('td', { class: 'n' }, M(i.price)), h('td', { class: 'n' }, M(i.total)))))),
     h('div', { class: 'ft' }, h('span', {}, 'الإجمالي: ', h('b', {}, M(o.total))), h('span', { class: 'c-ok' }, 'المدفوع: ', h('b', {}, M(v.paid))), h('span', { class: v.rem > 0 ? 'c-bad' : '' }, 'الباقي: ', h('b', {}, M(v.rem))), h('div', { class: 'sp' }),
-      v.rem > 0 ? h('button', { class: 'btn sm ok', onclick: () => payDlg(o.customer, null, o.id) }, 'دفعة على العملية') : null),
+      h('button', { class: 'btn sm wa', onclick: () => invoiceDlg(o) }, ic('wa'), 'الفاتورة'), v.rem > 0 ? h('button', { class: 'btn sm ok', onclick: () => payDlg(o.customer, null, o.id) }, 'دفعة على العملية') : null),
     o.notes ? h('div', { class: 'small mut', style: { padding: '0 14px 10px' } }, '📝 ' + o.notes) : null,
     h('div', { class: 'small mut', style: { padding: '0 14px 10px' } }, 'سجّلها ' + uname(o.created_by) + ' • ' + tshow(o.created_at) + (edited ? ' — آخر تعديل: ' + uname(o.updated_by) + ' • ' + tshow(o.updated_at) : '')));
 }
@@ -302,7 +359,7 @@ function pageCustomer(id) {
     if (cTab === 'st') {
       const f = inp({ type: 'date', value: from, onchange: e => { from = e.target.value; drawSt(); } }), t = inp({ type: 'date', value: to, onchange: e => { to = e.target.value; drawSt(); } }); const box = h('div');
       const drawSt = () => { box.innerHTML = ''; const r = stRep(); box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, r.cols.map(x => h('th', { class: x.n ? 'n' : '' }, x.h)))), h('tbody', {}, r.rows.length ? r.rows.map(row => h('tr', {}, row.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, r.cols[i].n && v !== '' ? M(v, i === 4 && v > 0 ? 'c-bad' : '') : v)))) : h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'مفيش حركة في الفترة دي'))), h('tfoot', {}, h('tr', {}, r.foot.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, typeof v === 'number' ? M(v) : v))))))); };
-      tabsBox.appendChild(h('div', { class: 'row filters', style: { marginBottom: '12px', alignItems: 'flex-end' } }, fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), repBtns(stRep))); tabsBox.appendChild(box); drawSt();
+      tabsBox.appendChild(h('div', { class: 'row filters', style: { marginBottom: '12px', alignItems: 'flex-end' } }, fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), h('div', { class: 'row' }, h('button', { class: 'btn sm wa', onclick: () => statementWaDlg(id) }, ic('wa'), 'واتساب'), repBtns(stRep)))); tabsBox.appendChild(box); drawSt();
     }
   };
   drawTab();
@@ -311,7 +368,7 @@ function pageCustomer(id) {
     h('div', { class: 'card', style: { marginBottom: '16px' } }, h('div', { class: 'chead' }, h('div', { class: 'av' }, c.name.trim()[0] || '؟'), h('div', { style: { flex: 1, minWidth: '200px' } }, h('h1', { style: { margin: 0, fontSize: '1.4rem' } }, c.name), h('div', { class: 'info' }, c.phone ? h('span', { class: 'num' }, '📞 ' + c.phone) : null, c.address ? h('span', {}, '📍 ' + c.address) : null, h('span', {}, 'من ' + dshow((c.created_at || '').slice(0, 10))), s.last ? h('span', {}, 'آخر تعامل ' + dshow(s.last)) : null), c.notes ? h('div', { class: 'small mut', style: { marginTop: '6px' } }, '📝 ' + c.notes) : null),
       h('div', { class: 'row' }, can('edit') ? h('button', { class: 'btn sm', onclick: () => customerDlg(c) }, ic('edit'), 'تعديل البيانات') : null, can('delete') && !s.ops.length && !s.pays.length ? h('button', { class: 'btn sm bad', onclick: async () => { const r = await reasonDlg('حذف العميل ' + c.name); if (!r) return; try { await api('POST', '/api/customers/' + id + '/delete', { reason: r }); toast('تم الحذف', 'ok'); await load(); go('#/customers'); } catch (e) { toast(e.message, 'err'); } } }, ic('trash')) : null))),
     h('div', { class: 'grid g3 k3' }, kpi('إجمالي الشغل', M(s.work), s.ops.length + ' عملية', 'sky', 'work', () => { cTab = 'ops'; render(); }, 'العمليات'), kpi('إجمالي المدفوع', M(s.paid), s.pays.length + ' دفعة', 'ok', 'money', () => { cTab = 'pays'; render(); }, 'الدفعات'), kpi(s.bal >= 0 ? 'المتبقي عليه' : 'ليه عندنا', M(Math.abs(s.bal)), s.bal > 0 ? 'لسه متدفعش' : s.bal < 0 ? 'دفع زيادة' : 'الحساب خالص', s.bal > 0 ? 'bad' : 'ok', 'due', s.bal > 0 ? () => payDlg(id) : () => { cTab = 'st'; render(); }, s.bal > 0 ? 'سجّل دفعة' : 'كشف الحساب')),
-    h('div', { class: 'row acts', style: { margin: '16px 0' } }, h('button', { class: 'btn pri big', onclick: () => opDlg(id) }, ic('plus'), 'إضافة عملية جديدة'), h('button', { class: 'btn ok big', onclick: () => payDlg(id) }, ic('pay'), 'إضافة دفعة'), h('button', { class: 'btn big', onclick: () => { cTab = 'st'; render(); } }, ic('print'), 'كشف الحساب')),
+    h('div', { class: 'row acts', style: { margin: '16px 0' } }, h('button', { class: 'btn pri big', onclick: () => opDlg(id) }, ic('plus'), 'إضافة عملية جديدة'), h('button', { class: 'btn ok big', onclick: () => payDlg(id) }, ic('pay'), 'إضافة دفعة'), h('button', { class: 'btn big', onclick: () => { cTab = 'st'; render(); } }, ic('print'), 'كشف الحساب'), h('button', { class: 'btn wa big', onclick: () => statementWaDlg(id) }, ic('wa'), 'واتساب')),
     h('div', { class: 'card' }, tabs, tabsBox)];
 }
 // ---- التقارير ----
@@ -450,6 +507,6 @@ async function render() {
 window.addEventListener('hashchange', render);
 // تحديث تلقائي لو حد تاني سجّل حاجة من جهاز تاني
 setInterval(async () => { if (!TOKEN || !D || document.hidden || openModals || document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; try { const v = await api('GET', '/api/ver'); if (v.ver !== D.ver) { await load(); render(); } } catch (e) { } }, 15000);
-window.__ledger = { get D() { return D; }, S: () => S, OPV: () => OPV, TOT: () => TOT };
+window.__ledger = { get D() { return D; }, S: () => S, OPV: () => OPV, TOT: () => TOT, waPhone };
 render();
 })();
