@@ -115,7 +115,7 @@ const safeEq = (a, b) => { a = Buffer.from(String(a)); b = Buffer.from(String(b)
 const COMMON = ['12345678', '123456789', '1234567890', 'password', 'password1', 'qwertyui', '11111111', '00000000', 'admin123', 'admin1234', 'abcd1234', '01234567', '87654321'];
 function pwProblem(pw, un) { pw = String(pw || ''); if (pw.length < 8) return 'كلمة السر 8 أحرف على الأقل'; if (/^\d+$/.test(pw)) return 'كلمة السر لا تكون أرقامًا فقط'; if (un && un.length >= 3 && pw.toLowerCase().includes(un.toLowerCase())) return 'كلمة السر لا تحتوي اسم الدخول'; if (COMMON.includes(pw.toLowerCase())) return 'كلمة سر شائعة وسهلة التخمين'; return null; }
 const b64 = s => Buffer.from(s).toString('base64url');
-function signToken(u) { const body = b64(JSON.stringify({ u: u.id, v: u.pwv || 1, e: Date.now() + 12 * 3600 * 1000 })); return body + '.' + crypto.createHmac('sha256', secret).update(body).digest('base64url'); }
+function signToken(u, days) { const body = b64(JSON.stringify({ u: u.id, v: u.pwv || 1, e: Date.now() + (days ? days * 24 : 12) * 3600 * 1000 })); return body + '.' + crypto.createHmac('sha256', secret).update(body).digest('base64url'); }
 function auth(req) {
   const tok = String(req.headers.authorization || '').replace(/^Bearer /, ''); const [body, sig] = tok.split('.'); if (!body || !sig) return null;
   if (!safeEq(sig, crypto.createHmac('sha256', secret).update(body).digest('base64url'))) return null;
@@ -179,8 +179,8 @@ H['POST /api/login'] = async (u0, b, req) => {
   const h = await pbkdf(b.password || '', u ? u.salt : 'x');
   if (!u || !u.active || !safeEq(h, u.hash)) { fails.set(un, { n: (f && Date.now() - f.t < 15 * 60000 ? f.n : 0) + 1, t: Date.now() }); throw new E('اسم الدخول أو كلمة السر غير صحيحة', 401); }
   fails.delete(un); const row = Object.assign({}, u, { last_login: nowIso() });
-  await commit([{ t: 'users', row }, aud(row, 'login', 'users', u.id, 'تسجيل دخول', { ip })]);
-  return { token: signToken(row), me: pubUser(row) };
+  await commit([{ t: 'users', row }, aud(row, 'login', 'users', u.id, 'تسجيل دخول' + (b.remember ? ' (تذكرني 30 يوم)' : ''), { ip })]);
+  return { token: signToken(row, b.remember ? 30 : 0), me: pubUser(row), days: b.remember ? 30 : 0 };
 };
 H['GET /api/data'] = async u => {
   const users = all('users').map(x => ({ id: x.id, name: x.name, role: x.role, active: x.active }));
