@@ -18,6 +18,7 @@ a{color:var(--pri);text-decoration:none}
 .top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
 .top h1{margin:0;font-size:1.45rem;flex:1;min-width:180px}
 .mob{display:none}
+.qa{display:flex;gap:12px;flex-wrap:wrap}
 /* عناصر عامة */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--line);background:#fff;padding:10px 16px;border-radius:12px;font-weight:700;cursor:pointer;min-height:44px;transition:transform .1s,box-shadow .15s,background .15s;white-space:nowrap}
 .btn:hover{box-shadow:0 4px 14px rgba(15,23,42,.08)}.btn:active{transform:scale(.97)}
@@ -117,7 +118,10 @@ tr.click{cursor:pointer}
   .mob a,.mob button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:.72rem;font-weight:700;color:var(--mut);background:none;border:0;padding:4px 0;cursor:pointer}
   .mob a.on{color:var(--pri)}.mob svg{width:23px;height:23px}
   .mob .plus{flex:none;width:58px;height:58px;border-radius:18px;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;margin-top:-22px;box-shadow:0 10px 24px rgba(79,70,229,.4);justify-content:center}.mob .plus svg{width:28px;height:28px}
-  .top h1{font-size:1.2rem}.g3,.g2{grid-template-columns:1fr}
+  .top h1{font-size:1.2rem}
+  .qa{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;width:100%}
+  .qa .btn.big{flex-direction:column;gap:6px;min-height:76px;padding:10px 4px;font-size:.88rem;border-radius:16px;white-space:normal;text-align:center;line-height:1.25}
+  .qa .btn svg{width:24px;height:24px}.g3,.g2{grid-template-columns:1fr}
   .kpi .v{font-size:1.3rem}.card{padding:14px}
   .kpi .ic{position:static;width:38px;height:38px;margin-bottom:8px}.kpi .ic svg{width:20px;height:20px}.kpi .s{font-size:.74rem}
   .fg{grid-template-columns:1fr}
