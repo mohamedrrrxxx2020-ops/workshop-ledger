@@ -134,14 +134,14 @@ const need = (u, what) => { if (!may(u, what)) throw new E('غير مسموح ل
 // ---------------- التحقق من البيانات ----------------
 const str = (v, max = 300) => String(v == null ? '' : v).trim().slice(0, max);
 const money = (v, label) => { const n = Number(v); if (!Number.isInteger(n) || n < 0 || n > 1e13) throw new E('المبلغ غير صحيح' + (label ? ' في «' + label + '»' : '')); return n; };
-const date = v => { v = str(v || today(), 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || isNaN(Date.parse(v))) throw new E('التاريخ غير صحيح'); return v; };
-function items(list) {
+const date = v => { v = str(v || today(), 10); const d = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + 'T00:00:00Z') : null; if (!d || isNaN(d) || d.toISOString().slice(0, 10) !== v) throw new E('التاريخ غير صحيح'); return v; };
+function items(list, defDate) {
   if (!Array.isArray(list)) throw new E('البنود غير صحيحة');
   const out = []; for (const it of list) {
     const desc = str(it.desc, 200); const price = it.price === '' || it.price == null ? 0 : money(it.price, desc || 'السعر');
     let qty = it.qty === '' || it.qty == null ? 1 : Number(it.qty); if (!(qty > 0) || qty > 1e6) throw new E('الكمية غير صحيحة في «' + (desc || 'بند') + '»'); qty = Math.round(qty * 1000) / 1000;
     if (!desc && !price) continue; if (!desc) throw new E('اكتب اسم البند (مثال: شد شاسيه)');
-    out.push({ desc, qty, price, total: Math.round(qty * price) });
+    const it2 = { desc, qty, price, total: Math.round(qty * price), date: it.date ? date(it.date) : defDate }; const note = str(it.note, 300); if (note) it2.note = note; out.push(it2);
   }
   if (!out.length) throw new E('أضف بندًا واحدًا على الأقل');
   return out;
@@ -207,7 +207,7 @@ H['POST /api/customers/:id/delete'] = async (u, b, req, id) => {
 };
 
 H['POST /api/ops'] = async (u, b) => {
-  need(u, 'create'); const c = custOf(b.customer); const its = items(b.items); const total = its.reduce((a, i) => a + i.total, 0);
+  need(u, 'create'); const c = custOf(b.customer); const its = items(b.items, date(b.date)); const total = its.reduce((a, i) => a + i.total, 0);
   const paid = b.paid === '' || b.paid == null ? 0 : money(b.paid, 'المدفوع'); if (paid > total) throw new E('المدفوع أكبر من إجمالي العملية');
   const d = date(b.date); const acct = acctOf(b.acct), dir = opDir(b.dir);
   const op = stamp(u, { id: nid('ops'), no: nid('op_no'), customer: c.id, acct, dir, date: d, items: its, total, notes: str(b.notes, 1000) }, true);
@@ -218,7 +218,7 @@ H['POST /api/ops'] = async (u, b) => {
 };
 H['PUT /api/ops/:id'] = async (u, b, req, id) => {
   need(u, 'edit'); const o = T.ops.get(Number(id)); if (!live(o)) throw new E('العملية غير موجودة');
-  const its = items(b.items); const total = its.reduce((a, i) => a + i.total, 0); const lp = linkedPaid(o.id);
+  const its = items(b.items, date(b.date)); const total = its.reduce((a, i) => a + i.total, 0); const lp = linkedPaid(o.id);
   if (total < lp) throw new E('إجمالي العملية أقل من المدفوع عليها (' + fm(lp) + '). عدّل الدفعة أولًا');
   const patch = { date: date(b.date), items: its, total, notes: str(b.notes, 1000) };
   if (b.dir !== undefined || b.acct !== undefined) { const nd = b.dir !== undefined ? opDir(b.dir) : (o.dir || 'out'), na = b.acct !== undefined ? acctOf(b.acct, (o.acct || 0) === (Number(b.acct) || 0)) : (o.acct || 0); if ((nd !== (o.dir || 'out') || na !== (o.acct || 0)) && lp > 0) throw new E('العملية عليها دفعات، مينفعش تغيّر الحساب أو الاتجاه. عدّل الدفعات الأول'); patch.dir = nd; patch.acct = na; }

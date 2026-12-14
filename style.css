@@ -108,6 +108,15 @@ tr.click{cursor:pointer}
 .irow .num.t{display:block;min-height:44px;line-height:44px;font-weight:800;text-align:left}
 .irow .iq small,.irow .ip small,.irow .it2 small{display:none}
 .irows .irow:first-child .iq small,.irows .irow:first-child .ip small,.irows .irow:first-child .it2 small{display:block}
+/* خانة التاريخ يوم/شهر/سنة */
+.dinp{position:relative;width:100%}.dinp .dtxt{width:100%;padding-left:46px!important;text-align:right}
+.dinp .dbtn{position:absolute;left:4px;top:50%;transform:translateY(-50%);width:38px;height:36px;display:grid;place-items:center;border-radius:9px;background:var(--pri-s);font-size:1rem;overflow:hidden;cursor:pointer}
+.dinp .dnat{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;padding:0;margin:0;min-height:0!important;font-size:16px}
+.dinp .dnat::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
+.dinp.bad .dtxt{border-color:var(--bad)!important;box-shadow:0 0 0 3px var(--bad-s)}
+.irow .inn{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) 170px;gap:8px;margin-top:2px}
+.irow .inn small{display:block;font-size:.72rem}.irow .inn input.inote,.irow .inn .dtxt{min-height:40px;font-size:.92rem}
+.inote-v{margin-top:2px}.show-m{display:none}
 /* الدخول */
 .login{min-height:100vh;display:grid;place-items:center;padding:20px;background:radial-gradient(circle at 20% 10%,#c7d2fe,transparent 40%),radial-gradient(circle at 80% 90%,#bae6fd,transparent 40%),var(--bg)}
 .login .card{width:100%;max-width:400px;padding:28px}.login h1{margin:8px 0 2px;font-size:1.4rem;text-align:center}.login img{width:64px;display:block;margin:0 auto}
@@ -149,7 +158,7 @@ tr.click{cursor:pointer}
   .filters>.search,.filters>.row,.filters>label{grid-column:1/-1;max-width:none!important;min-width:0}
   .filters>.sp{display:none}.filters>.row{justify-content:stretch}.filters>.row .btn{flex:1}
   .filters .f{min-width:0}
-  input[type=date]{-webkit-appearance:none;appearance:none;min-width:0;width:100%;min-height:46px;text-align:right;background:#fff}
+  .irow .inn{grid-template-columns:minmax(0,1fr) minmax(128px,44%)}
   /* الجداول تبقى كروت */
   .tw{border:0;border-radius:0;overflow:visible}
   .tw table{background:transparent}
@@ -168,7 +177,7 @@ tr.click{cursor:pointer}
   .tw td.empty{display:block;text-align:center}
   .tw table.nohead td::before{display:none}
   .tw table.nohead tr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 14px}.tw table.nohead td{display:block;border:0;padding:0;min-height:0}
-  .op table{font-size:.9rem}.op table th,.op table td{padding:7px 8px}
+  .show-m{display:block}.op table{font-size:.9rem}.op table th,.op table td{padding:7px 8px}
   .op .hd .btn{min-height:36px}
   .tabs button{padding:10px 10px}
 }
