@@ -1,0 +1,424 @@
+/* دفتر حسابات الورشة — الواجهة */
+'use strict';
+(() => {
+// ================= أدوات =================
+const $ = (s, r = document) => r.querySelector(s);
+function h(tag, a, ...kids) {
+  const el = document.createElement(tag);
+  if (a) for (const [k, v] of Object.entries(a)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v; else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v); else if (k === 'html') el.innerHTML = v;
+    else if (k === 'value') el.value = v; else if (k === 'checked') el.checked = !!v; else el.setAttribute(k, v === true ? '' : v);
+  }
+  const add = k => { if (k == null || k === false) return; if (Array.isArray(k)) k.forEach(add); else el.appendChild(k instanceof Node ? k : document.createTextNode(String(k))); };
+  kids.forEach(add); return el;
+}
+const P = {
+  home: 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z', users: 'M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm13 9v-1a4 4 0 0 0-3-3.9M16 4.1a3 3 0 0 1 0 5.8',
+  ops: 'M9 5h10M9 12h10M9 19h10M4 5h.01M4 12h.01M4 19h.01', pay: 'M3 7h18v10H3zM3 11h18M7 15h3', chart: 'M4 20V10m6 10V4m6 16v-7m4 7H2',
+  plus: 'M12 5v14M5 12h14', search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zm9 3l-4.5-4.5', gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1.3l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.2-1.3L14.4 3h-4l-.3 2.4a7.6 7.6 0 0 0-2.2 1.3l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.6l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.2 1.3l.3 2.4h4l.3-2.4a7.6 7.6 0 0 0 2.2-1.3l2.4 1 2-3.4-2-1.6c.1-.4.1-.9.1-1.3z',
+  log: 'M12 8v4l3 2m6-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0z', more: 'M5 12h.01M12 12h.01M19 12h.01', money: 'M12 2v20m5-17H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6',
+  due: 'M12 9v4m0 4h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z', work: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z',
+  print: 'M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z', xls: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13l4 5m0-5l-4 5',
+  edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z', trash: 'M3 6h18M8 6V4h8v2m-9 0l1 14h8l1-14', out: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14l5-5-5-5m5 5H9', back: 'M5 12h14M12 5l7 7-7 7'
+};
+const ic = n => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '2'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round'); const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', P[n]); s.appendChild(p); return s; };
+const AR = '٠١٢٣٤٥٦٧٨٩';
+const digits = s => String(s == null ? '' : s).replace(/[٠-٩]/g, d => AR.indexOf(d)).replace(/[٫]/g, '.').replace(/[,،\s]/g, '');
+const toP = s => { s = digits(s); if (s === '') return null; const n = Number(s); if (!isFinite(n) || n < 0) return NaN; return Math.round(n * 100); };
+const fm = p => (Number(p || 0) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+const M = (p, cls) => h('span', { class: 'num' + (cls ? ' ' + cls : '') }, fm(p));
+const TZ = 'Africa/Cairo';
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const dshow = d => d ? d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4) : '';
+const tshow = iso => iso ? new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }).format(new Date(iso)) : '';
+const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const norm = s => digits(String(s || '')).toLowerCase().replace(/[ً-ْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+const match = (q, ...xs) => { q = norm(q).trim(); if (!q) return true; return q.split(/\s+/).every(w => xs.some(x => norm(x).includes(w))); };
+const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+
+function toast(msg, kind) { let t = $('.toast'); if (!t) { t = h('div', { class: 'toast' }); document.body.appendChild(t); } const x = h('div', { class: kind || '' }, msg); t.appendChild(x); setTimeout(() => x.remove(), kind === 'err' ? 5000 : 2800); }
+let openModals = 0;
+function modal({ title, body, foot, wide, onClose }) {
+  const close = () => { ov.remove(); openModals--; document.removeEventListener('keydown', esc); onClose && onClose(); };
+  const esc = e => { if (e.key === 'Escape') close(); };
+  const md = h('div', { class: 'md' + (wide ? ' wide' : '') }, h('div', { class: 'mh' }, h('h2', {}, title), h('button', { class: 'x', type: 'button', 'aria-label': 'إغلاق', onclick: close }, '×')), h('div', { class: 'mb' }, body), foot ? h('div', { class: 'mf' }, foot) : null);
+  const ov = h('div', { class: 'ov', onmousedown: e => { if (e.target === ov) close(); } }, md);
+  document.body.appendChild(ov); openModals++; document.addEventListener('keydown', esc);
+  setTimeout(() => { const f = md.querySelector('.mb input:not([type=checkbox]):not([readonly]), .mb select, .mb textarea'); if (f && window.innerWidth > 900 && !md.contains(document.activeElement)) f.focus(); }, 60);
+  return { close, md };
+}
+// زر بحالة انتظار (يمنع الضغط مرتين)
+function busyBtn(label, cls, fn) {
+  const b = h('button', { class: 'btn ' + (cls || ''), type: 'button' }, label);
+  b.addEventListener('click', async () => { if (b.disabled) return; b.disabled = true; const old = b.textContent; b.textContent = 'جارٍ الحفظ…'; try { await fn(); } catch (e) { toast(e.message, 'err'); } finally { b.disabled = false; b.textContent = old; } });
+  return b;
+}
+const fld = (label, input, opt) => h('div', { class: 'f' + (opt && opt.full ? ' full' : '') }, h('label', {}, label, opt && opt.hint ? h('i', {}, ' ' + opt.hint) : null), input);
+const inp = (a) => h('input', Object.assign({ type: 'text', autocomplete: 'off' }, a || {}));
+const moneyInp = (v, a) => inp(Object.assign({ inputmode: 'decimal', placeholder: '0', value: v == null || v === '' ? '' : String(v / 100) }, a || {}));
+function confirmDlg(msg, okText, danger) { return new Promise(res => { let done = false; const m = modal({ title: 'تأكيد', body: h('p', { style: { margin: 0, fontSize: '1.05rem' } }, msg), onClose: () => { if (!done) res(false); }, foot: [h('button', { class: 'btn ' + (danger ? 'bad' : 'pri'), onclick: () => { done = true; m.close(); res(true); } }, okText || 'تأكيد'), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] }); }); }
+function reasonDlg(title, msg) { return new Promise(res => { let done = false; const ta = h('textarea', { placeholder: 'مثال: اتسجلت بالغلط' }); const m = modal({ title, body: [msg ? h('p', { class: 'mut', style: { marginTop: 0 } }, msg) : null, fld('السبب', ta)], onClose: () => { if (!done) res(null); }, foot: [h('button', { class: 'btn bad', onclick: () => { if (!ta.value.trim()) return toast('اكتب السبب', 'err'); done = true; m.close(); res(ta.value.trim()); } }, 'تأكيد الحذف'), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] }); }); }
+
+// ================= الاتصال بالسيرفر =================
+let TOKEN = localStorage.getItem('lg_token') || '';
+async function api(method, path, body) {
+  let r; try { r = await fetch(path, { method, headers: Object.assign({ 'Content-Type': 'application/json' }, TOKEN ? { Authorization: 'Bearer ' + TOKEN } : {}), body: body ? JSON.stringify(body) : undefined }); }
+  catch (e) { throw new Error('مفيش اتصال بالسيرفر. اتأكد من النت وحاول تاني'); }
+  let j = {}; try { j = await r.json(); } catch (e) { }
+  if (r.status === 401 && TOKEN && !/login|setup/.test(path)) { logout(); throw new Error(j.error || 'انتهت الجلسة'); }
+  if (!r.ok) throw new Error(j.error || ('خطأ ' + r.status));
+  return j;
+}
+function logout() { TOKEN = ''; localStorage.removeItem('lg_token'); D = null; location.hash = '#/'; render(); }
+
+// ================= البيانات والحسابات =================
+let D = null, CUST = new Map(), S = new Map(), OPV = new Map(), USERS = new Map(), TOT = {};
+const me = () => D && D.me; const isMgr = () => me() && me().role === 'manager';
+const can = w => isMgr() || (me() && (w === 'edit' ? me().can_edit !== false : w === 'delete' ? !!me().can_delete : w === 'reports' ? me().can_reports !== false : true));
+const uname = id => (USERS.get(id) || {}).name || '—';
+async function load() { D = await api('GET', '/api/data'); compute(); }
+function compute() {
+  CUST = new Map(); S = new Map(); OPV = new Map(); USERS = new Map(D.users.map(u => [u.id, u]));
+  for (const c of D.customers) if (!c.deleted) { CUST.set(c.id, c); S.set(c.id, { work: 0, paid: 0, bal: 0, last: c.created_at ? c.created_at.slice(0, 10) : '', ops: [], pays: [], credit: 0 }); }
+  const ops = D.ops.filter(o => !o.deleted && S.has(o.customer)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  const pays = D.payments.filter(p => !p.deleted && S.has(p.customer)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  for (const o of ops) { const s = S.get(o.customer); s.ops.push(o); s.work += o.total; if (o.date > s.last) s.last = o.date; OPV.set(o.id, { paid: 0, rem: o.total }); }
+  const unl = new Map();
+  for (const p of pays) { const s = S.get(p.customer); s.pays.push(p); s.paid += p.amount; if (p.date > s.last) s.last = p.date; if (p.op && OPV.has(p.op)) { const v = OPV.get(p.op); v.paid += p.amount; v.rem -= p.amount; } else unl.set(p.customer, (unl.get(p.customer) || 0) + p.amount); }
+  for (const [cid, s] of S) { let u = unl.get(cid) || 0; for (const o of s.ops) { const v = OPV.get(o.id); const t = Math.min(Math.max(v.rem, 0), u); v.paid += t; v.rem -= t; u -= t; } s.credit = u; s.bal = s.work - s.paid; }
+  TOT = { customers: CUST.size, work: 0, paid: 0, due: 0, credit: 0, debtors: 0 };
+  for (const s of S.values()) { TOT.work += s.work; TOT.paid += s.paid; if (s.bal > 0) { TOT.due += s.bal; TOT.debtors++; } else TOT.credit -= s.bal; }
+}
+const itemsText = o => o.items.map(i => i.desc + (i.qty !== 1 ? ' ×' + i.qty : '')).join('، ');
+const balBadge = b => b > 0 ? h('span', { class: 'badge b-bad' }, 'عليه ', M(b)) : b < 0 ? h('span', { class: 'badge b-ok' }, 'له ', M(-b)) : h('span', { class: 'badge b-mut' }, 'خالص');
+
+// ================= التصدير والطباعة =================
+const crcT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = crcT[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zipStore(files) {
+  const enc = new TextEncoder(); const chunks = [], central = []; let off = 0;
+  for (const [name, content] of files) {
+    const nb = enc.encode(name), data = enc.encode(content), crc = crc32(data);
+    const lh = new DataView(new ArrayBuffer(30)); lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint32(14, crc, true); lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, nb.length, true);
+    chunks.push(new Uint8Array(lh.buffer), nb, data);
+    const ch = new DataView(new ArrayBuffer(46)); ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint32(16, crc, true); ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, nb.length, true); ch.setUint32(42, off, true);
+    central.push(new Uint8Array(ch.buffer), nb); off += 30 + nb.length + data.length;
+  }
+  const csz = central.reduce((a, b) => a + b.length, 0); const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, csz, true); end.setUint32(16, off, true);
+  return new Blob([...chunks, ...central, new Uint8Array(end.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+const xesc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const colName = i => { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+function xlsx(name, rows, file) {
+  let sd = ''; rows.forEach((r, ri) => { sd += `<row r="${ri + 1}">`; r.forEach((v, ci) => { const ref = colName(ci) + (ri + 1); if (typeof v === 'number' && isFinite(v)) sd += `<c r="${ref}"><v>${v}</v></c>`; else if (v != null && v !== '') sd += `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xesc(v)}</t></is></c>`; }); sd += '</row>'; });
+  const cols = '<cols>' + (rows[0] || []).map((_, i) => `<col min="${i + 1}" max="${i + 1}" width="${i === 0 ? 14 : 22}" customWidth="1"/>`).join('') + '</cols>';
+  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView rightToLeft="1" workbookViewId="0"/></sheetViews>${cols}<sheetData>${sd}</sheetData></worksheet>`;
+  const blob = zipStore([
+    ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'],
+    ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${xesc(name.slice(0, 31).replace(/[\\/?*\[\]:]/g, ' '))}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'],
+    ['xl/worksheets/sheet1.xml', sheet]]);
+  download((file || 'report') + '-' + today() + '.xlsx', blob);
+}
+function download(name, blob) { const a = h('a', { href: URL.createObjectURL(blob), download: name.replace(/[\\/:*?"<>|]/g, '-') }); document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
+// rep = { title, sub, cols:[{h, n?}], rows:[[...]], foot:[...], summary:[[label,value]] }
+function printReport(rep, pdf) {
+  const st = D.settings || {}; const pr = $('#print'); pr.innerHTML = '';
+  pr.appendChild(h('div', { class: 'ph' }, h('div', {}, h('h1', {}, st.company || 'الورشة'), h('div', {}, [st.phone, st.address].filter(Boolean).join(' — '))), h('div', { style: { textAlign: 'left' } }, h('h2', {}, rep.title), h('div', {}, rep.sub || ''), h('div', { style: { fontSize: '9pt' } }, 'طُبع: ' + tshow(new Date().toISOString())))));
+  if (rep.summary) pr.appendChild(h('div', { class: 'psum' }, rep.summary.map(([l, v]) => h('div', {}, l + ': ', v))));
+  pr.appendChild(h('table', {}, h('thead', {}, h('tr', {}, rep.cols.map(c => h('th', {}, c.h)))), h('tbody', {}, rep.rows.map(r => h('tr', {}, r.map((v, i) => h('td', { style: rep.cols[i].n ? { textAlign: 'left' } : null }, typeof v === 'number' && rep.cols[i].n ? fm(v) : v))))), rep.foot ? h('tfoot', {}, h('tr', {}, rep.foot.map((v, i) => h('td', { style: rep.cols[i] && rep.cols[i].n ? { textAlign: 'left' } : null }, typeof v === 'number' ? fm(v) : v)))) : null));
+  if (pdf) toast('من نافذة الطباعة اختار «Save as PDF / حفظ كملف PDF»', 'ok');
+  setTimeout(() => window.print(), pdf ? 600 : 50);
+}
+const repXlsx = rep => xlsx(rep.title, [rep.cols.map(c => c.h)].concat(rep.rows.map(r => r.map((v, i) => typeof v === 'number' && rep.cols[i].n ? v / 100 : v))).concat(rep.foot ? [rep.foot.map(v => typeof v === 'number' ? v / 100 : v)] : []), rep.file);
+const repBtns = repFn => h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: () => printReport(repFn()) }, ic('print'), 'طباعة'), h('button', { class: 'btn sm', onclick: () => printReport(repFn(), true) }, 'PDF'), h('button', { class: 'btn sm', onclick: () => repXlsx(repFn()) }, ic('xls'), 'Excel'));
+
+// ================= النوافذ: عميل / عملية / دفعة =================
+function customerDlg(c, after, preset) {
+  const name = inp({ value: c ? c.name : (preset || ''), placeholder: 'مثال: أحمد محمد' }), phone = inp({ value: c ? c.phone : '', inputmode: 'tel', placeholder: '01xxxxxxxxx' }), addr = inp({ value: c ? c.address : '' }), notes = h('textarea', { value: c ? c.notes : '' });
+  const m = modal({ title: c ? 'تعديل بيانات العميل' : 'عميل جديد', body: h('div', { class: 'fg' }, fld('اسم العميل', name, { full: true }), fld('رقم الهاتف', phone, { hint: '(اختياري)' }), fld('العنوان', addr, { hint: '(اختياري)' }), fld('ملاحظات', notes, { full: true, hint: '(اختياري)' })),
+    foot: [busyBtn(c ? 'حفظ التعديل' : 'إضافة العميل', 'pri big', async () => {
+      if (!name.value.trim()) throw new Error('اكتب اسم العميل');
+      const ph = digits(phone.value); if (ph && !c) { const dup = [...CUST.values()].find(x => digits(x.phone) === ph); if (dup && !(await confirmDlg('الرقم ده مسجل للعميل «' + dup.name + '». تضيف عميل جديد برضه؟', 'أيوه، أضف'))) return; }
+      const body = { name: name.value, phone: phone.value, address: addr.value, notes: notes.value };
+      const r = c ? await api('PUT', '/api/customers/' + c.id, body) : await api('POST', '/api/customers', body);
+      m.close(); toast(c ? 'تم حفظ التعديل' : 'تم إضافة العميل', 'ok'); await load(); if (after) after(r.id); else if (!c) go('#/c/' + r.id); else render();
+    }), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] });
+}
+// اختيار عميل بالكتابة (أو إنشاء جديد بنفس الاسم)
+function custPicker() {
+  const list = h('datalist', { id: 'cl' + Math.random().toString(36).slice(2) }, [...CUST.values()].map(c => h('option', { value: c.name + (c.phone ? ' — ' + c.phone : '') })));
+  const i = inp({ list: list.id, placeholder: 'اكتب اسم العميل أو رقمه…' }); const hint = h('div', { class: 'small mut' });
+  const find = () => { const v = i.value.trim(); if (!v) return null; const ex = [...CUST.values()].find(c => (c.name + (c.phone ? ' — ' + c.phone : '')) === v || c.name === v); if (ex) return ex; const m = [...CUST.values()].filter(c => match(v, c.name, c.phone)); return m.length === 1 ? m[0] : null; };
+  i.addEventListener('input', () => { const c = find(); hint.textContent = !i.value.trim() ? '' : c ? '✔ ' + c.name + ' — ' + (S.get(c.id).bal > 0 ? 'عليه ' + fm(S.get(c.id).bal) : 'مفيش عليه حاجة') : '＋ هيتضاف عميل جديد باسم «' + i.value.trim() + '»'; hint.style.color = c ? 'var(--ok)' : 'var(--pri)'; });
+  return { el: h('div', {}, i, list, hint), input: i, async get() { const c = find(); if (c) return c.id; const v = i.value.trim(); if (!v) throw new Error('اختار العميل'); const r = await api('POST', '/api/customers', { name: v }); return r.id; } };
+}
+function opDlg(cid, op) {
+  const pick = !cid && !op ? custPicker() : null; const c = CUST.get(op ? op.customer : cid);
+  const rowsBox = h('div', { class: 'irows' }); const totEl = h('b', {}, '0'); const remEl = h('b', {}, '0');
+  const date = inp({ type: 'date', value: op ? op.date : today(), max: '2100-12-31' }); const notes = h('textarea', { value: op ? op.notes : '', placeholder: 'اختياري' });
+  const paid = moneyInp(''); const reason = inp({ placeholder: 'اختياري — مثال: السعر اتكتب غلط' });
+  const lp = op ? D.payments.filter(p => !p.deleted && p.op === op.id).reduce((a, p) => a + p.amount, 0) : 0;
+  const rows = [];
+  const recalc = () => { let t = 0; for (const r of rows) { const q = Number(digits(r.q.value) || 1), pr = toP(r.p.value) || 0; const lt = isFinite(q) && q > 0 ? Math.round(q * pr) : 0; r.t.textContent = fm(lt); t += lt; } totEl.textContent = fm(t); const pd = op ? lp : (toP(paid.value) || 0); remEl.textContent = fm(t - pd); remEl.style.color = t - pd > 0 ? 'var(--bad)' : 'var(--ok)'; };
+  const addRow = (it, focus) => {
+    const r = { d: inp({ placeholder: 'البيان — مثال: شد شاسيه', value: it ? it.desc : '' }), q: inp({ inputmode: 'decimal', value: it ? String(it.qty) : '1', class: 'q' }), p: moneyInp(it ? it.price : '', { class: 'p' }), t: h('span', { class: 'num t' }, '0') };
+    const del = h('button', { class: 'btn sm ghost', type: 'button', title: 'حذف البند', 'aria-label': 'حذف البند', onclick: () => { if (rows.length === 1) { r.d.value = ''; r.p.value = ''; r.q.value = '1'; } else { rows.splice(rows.indexOf(r), 1); r.el.remove(); } recalc(); } }, '✕');
+    r.el = h('div', { class: 'irow' }, h('div', { class: 'id' }, r.d), h('div', { class: 'iq' }, h('small', { class: 'mut' }, 'العدد'), r.q), h('div', { class: 'ip' }, h('small', { class: 'mut' }, 'السعر'), r.p), h('div', { class: 'it2' }, h('small', { class: 'mut' }, 'الإجمالي'), r.t), del);
+    [r.q, r.p].forEach(x => x.addEventListener('input', recalc));
+    r.p.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (rows[rows.length - 1] === r) addRow(null, true); else rows[rows.indexOf(r) + 1].d.focus(); } });
+    rows.push(r); rowsBox.appendChild(r.el); if (focus) r.d.focus(); recalc();
+  };
+  (op ? op.items : [null]).forEach(it => addRow(it)); paid.addEventListener('input', recalc);
+  const body = h('div', {},
+    pick ? fld('العميل', pick.el) : h('div', { class: 'row', style: { marginBottom: '10px' } }, h('span', { class: 'mut' }, 'العميل:'), h('b', {}, c ? c.name : '')),
+    h('div', { class: 'fg', style: { marginTop: '10px' } }, fld('التاريخ', date, { hint: op ? '' : '(تقدر تختار تاريخ قديم)' })),
+    h('h4', { style: { margin: '16px 0 6px' } }, 'البنود — اكتب كل حاجة عملها أو أخدها'),
+    rowsBox, h('button', { class: 'btn sm', type: 'button', style: { marginTop: '6px' }, onclick: () => addRow(null, true) }, ic('plus'), 'إضافة بند'),
+    h('div', { class: 'totbox' }, h('div', {}, h('span', { class: 'mut small' }, 'إجمالي العملية'), totEl), op ? h('div', {}, h('span', { class: 'mut small' }, 'مدفوع عليها'), h('b', {}, fm(lp))) : h('div', {}, h('span', { class: 'mut small' }, 'دفع كام دلوقتي؟ (اختياري)'), paid), h('div', {}, h('span', { class: 'mut small' }, 'الباقي'), remEl)),
+    h('div', { class: 'fg', style: { marginTop: '12px' } }, fld('ملاحظات', notes, { full: true }), op ? fld('سبب التعديل', reason, { full: true }) : null));
+  const m = modal({ title: op ? 'تعديل العملية رقم ' + op.no : 'عملية جديدة', wide: true, body,
+    foot: [busyBtn(op ? 'حفظ التعديل' : 'حفظ العملية', 'pri big', async () => {
+      const items = rows.map(r => ({ desc: r.d.value.trim(), qty: digits(r.q.value) || 1, price: toP(r.p.value) })).filter(i => i.desc || i.price);
+      if (items.some(i => Number.isNaN(i.price))) throw new Error('في سعر مكتوب غلط'); if (!items.length) throw new Error('اكتب بند واحد على الأقل');
+      const pd = toP(paid.value); if (Number.isNaN(pd)) throw new Error('المبلغ المدفوع غير صحيح');
+      const payload = { date: date.value, items, notes: notes.value };
+      let id = cid;
+      if (op) await api('PUT', '/api/ops/' + op.id, Object.assign(payload, { reason: reason.value }));
+      else { if (pick) id = await pick.get(); const r = await api('POST', '/api/ops', Object.assign(payload, { customer: id, paid: pd || 0 })); toast('تم حفظ العملية رقم ' + r.no, 'ok'); }
+      m.close(); if (op) toast('تم حفظ التعديل', 'ok'); await load(); if (!op && pick) go('#/c/' + id); else render();
+    }), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] });
+}
+function payDlg(cid, pay, opId) {
+  const pick = !cid && !pay ? custPicker() : null; const c = CUST.get(pay ? pay.customer : cid);
+  const amount = moneyInp(pay ? pay.amount : ''); const date = inp({ type: 'date', value: pay ? pay.date : today() }); const notes = inp({ value: pay ? pay.notes : '', placeholder: 'اختياري' });
+  const method = h('select', {}, h('option', { value: 'cash' }, 'كاش'), h('option', { value: 'transfer' }, 'تحويل (بنك / محفظة)')); method.value = pay ? pay.method || 'cash' : 'cash';
+  const opSel = h('select'); const balEl = h('div', { class: 'small' }); const reason = inp({ placeholder: 'اختياري' }); let curId = c ? c.id : null;
+  const fill = id => {
+    curId = id; opSel.innerHTML = ''; opSel.appendChild(h('option', { value: '' }, 'على الحساب (يتخصم من الأقدم تلقائيًا)'));
+    if (!id) { balEl.textContent = ''; return; } const s = S.get(id);
+    for (const o of s.ops) { const v = OPV.get(o.id); const own = pay && pay.op === o.id ? pay.amount : 0; if (v.rem + own > 0 || o.id === opId) opSel.appendChild(h('option', { value: o.id }, 'عملية ' + o.no + ' — ' + dshow(o.date) + ' — باقي ' + fm(v.rem + own))); }
+    opSel.value = pay ? (pay.op || '') : (opId || ''); balEl.innerHTML = ''; balEl.appendChild(h('span', {}, 'الحساب الحالي: ', balBadge(s.bal)));
+  };
+  if (pick) pick.input.addEventListener('input', async () => { const cc = [...CUST.values()].find(x => (x.name + (x.phone ? ' — ' + x.phone : '')) === pick.input.value || x.name === pick.input.value); fill(cc ? cc.id : null); });
+  fill(c ? c.id : null);
+  const allBtn = h('button', { class: 'btn sm', type: 'button', onclick: () => { const id = curId; if (!id) return toast('اختار العميل الأول', 'err'); const v = opSel.value ? OPV.get(Number(opSel.value)).rem + (pay && pay.op === Number(opSel.value) ? pay.amount : 0) : S.get(id).bal + (pay ? pay.amount : 0); amount.value = v > 0 ? String(v / 100) : ''; } }, 'كل الباقي');
+  const body = h('div', { class: 'fg' }, pick ? h('div', { class: 'full' }, fld('العميل', pick.el), balEl) : h('div', { class: 'full' }, h('b', {}, c.name), balEl),
+    fld('المبلغ المدفوع', h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, amount, allBtn)), fld('التاريخ', date),
+    fld('الدفعة دي على', opSel, { full: true }), fld('طريقة الدفع', method), fld('ملاحظات', notes), pay ? fld('سبب التعديل', reason, { full: true }) : null);
+  const m = modal({ title: pay ? 'تعديل الدفعة رقم ' + pay.no : 'تسجيل دفعة', body,
+    foot: [busyBtn(pay ? 'حفظ التعديل' : 'تسجيل الدفعة', 'ok big', async () => {
+      const a = toP(amount.value); if (!a) throw new Error('اكتب المبلغ'); if (Number.isNaN(a)) throw new Error('المبلغ غير صحيح');
+      const payload = { amount: a, date: date.value, op: opSel.value ? Number(opSel.value) : null, method: method.value, notes: notes.value };
+      let id = cid; if (pay) await api('PUT', '/api/payments/' + pay.id, Object.assign(payload, { reason: reason.value })); else { if (pick) id = await pick.get(); await api('POST', '/api/payments', Object.assign(payload, { customer: id })); }
+      m.close(); toast(pay ? 'تم حفظ التعديل' : 'تم تسجيل الدفعة', 'ok'); await load(); if (pick) go('#/c/' + id); else render();
+    }), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] });
+}
+async function delOp(o) { const r = await reasonDlg('حذف العملية رقم ' + o.no, 'العملية هتتشال من حساب العميل (' + fm(o.total) + ')، والحذف بيتسجل في سجل التعديلات باسمك.'); if (!r) return; try { await api('POST', '/api/ops/' + o.id + '/delete', { reason: r }); toast('تم الحذف', 'ok'); await load(); render(); } catch (e) { toast(e.message, 'err'); } }
+async function delPay(p) { const r = await reasonDlg('حذف الدفعة رقم ' + p.no, 'المبلغ (' + fm(p.amount) + ') هيرجع على حساب العميل، والحذف بيتسجل في سجل التعديلات.'); if (!r) return; try { await api('POST', '/api/payments/' + p.id + '/delete', { reason: r }); toast('تم الحذف', 'ok'); await load(); render(); } catch (e) { toast(e.message, 'err'); } }
+function newChooser() { const m = modal({ title: 'تسجيل جديد', body: h('div', { class: 'grid', style: { gap: '10px' } }, h('button', { class: 'btn pri big', onclick: () => { m.close(); opDlg(); } }, ic('work'), 'عملية جديدة (شغل / حاجة أخدها)'), h('button', { class: 'btn ok big', onclick: () => { m.close(); payDlg(); } }, ic('pay'), 'دفعة من عميل'), h('button', { class: 'btn big', onclick: () => { m.close(); customerDlg(); } }, ic('users'), 'عميل جديد')) }); }
+
+// ================= الصفحات =================
+const kpi = (label, val, sub, tone, icon) => h('div', { class: 'card kpi t-' + tone }, h('div', { class: 'ic' }, ic(icon)), h('div', { class: 'l' }, label), h('div', { class: 'v' }, val), sub ? h('div', { class: 's' }, sub) : null);
+function chart6() {
+  const now = today(); const ms = []; let y = +now.slice(0, 4), mo = +now.slice(5, 7); for (let i = 0; i < 6; i++) { ms.unshift(y + '-' + String(mo).padStart(2, '0')); mo--; if (!mo) { mo = 12; y--; } }
+  const w = new Map(ms.map(m => [m, 0])), p = new Map(ms.map(m => [m, 0]));
+  for (const s of S.values()) { for (const o of s.ops) { const k = o.date.slice(0, 7); if (w.has(k)) w.set(k, w.get(k) + o.total); } for (const x of s.pays) { const k = x.date.slice(0, 7); if (p.has(k)) p.set(k, p.get(k) + x.amount); } }
+  const mx = Math.max(1, ...w.values(), ...p.values()); const W = 900, Hh = 200, bw = 34;
+  let svg = `<svg viewBox="0 0 ${W} ${Hh + 40}" role="img" aria-label="الشغل والتحصيل آخر 6 شهور">`;
+  for (let g = 0; g <= 4; g++) { const yy = 10 + (Hh - 10) * g / 4; svg += `<line x1="0" x2="${W}" y1="${yy}" y2="${yy}" stroke="#e5e9f2"/>`; }
+  ms.forEach((m, i) => { const cx = W - (i + .5) * (W / 6); const a = w.get(m), b = p.get(m); const ha = (Hh - 10) * a / mx, hb = (Hh - 10) * b / mx;
+    svg += `<rect x="${cx - bw - 2}" y="${Hh - ha}" width="${bw}" height="${ha}" rx="6" fill="#6366f1"><title>شغل ${fm(a)}</title></rect><rect x="${cx + 2}" y="${Hh - hb}" width="${bw}" height="${hb}" rx="6" fill="#10b981"><title>تحصيل ${fm(b)}</title></rect><text x="${cx}" y="${Hh + 24}" text-anchor="middle" font-size="15" fill="#64748b">${MONTHS[+m.slice(5) - 1]}</text>`; });
+  return h('div', { class: 'chart', html: svg + '</svg>' });
+}
+function quickSearch() {
+  const res = h('div', { class: 'list' }); const box = h('input', { type: 'search', placeholder: 'ابحث عن عميل بالاسم أو رقم الهاتف…', autocomplete: 'off' });
+  const draw = () => { res.innerHTML = ''; const q = box.value.trim(); if (!q) return; const m = [...CUST.values()].filter(c => match(q, c.name, c.phone)).slice(0, 6); if (!m.length) { res.appendChild(h('div', { class: 'it' }, h('span', { class: 'mut tx' }, 'مفيش عميل بالاسم ده.'), h('button', { class: 'btn sm pri', onclick: () => customerDlg(null, null, q) }, '＋ أضفه كعميل جديد'))); return; } m.forEach(c => res.appendChild(custItem(c))); };
+  box.addEventListener('input', draw); box.addEventListener('keydown', e => { if (e.key === 'Enter') { const a = res.querySelector('a.it'); if (a) go(a.getAttribute('href')); } });
+  return h('div', {}, h('div', { class: 'search' }, ic('search'), box), res);
+}
+const custItem = (c, extra) => { const s = S.get(c.id); return h('a', { class: 'it', href: '#/c/' + c.id, style: { color: 'inherit' } }, h('div', { class: 'av' }, c.name.trim()[0] || '؟'), h('div', { class: 'tx' }, h('b', {}, c.name), h('span', { class: 'small mut num' }, c.phone || '')), extra || balBadge(s.bal)); };
+function pageDash() {
+  const recent = [...D.ops.filter(o => !o.deleted && CUST.has(o.customer)).map(o => ({ k: 'op', at: o.created_at, x: o })), ...D.payments.filter(p => !p.deleted && CUST.has(p.customer)).map(p => ({ k: 'pay', at: p.created_at, x: p }))].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 8);
+  const debt = [...CUST.values()].filter(c => S.get(c.id).bal > 0).sort((a, b) => S.get(b.id).bal - S.get(a.id).bal).slice(0, 8);
+  return [
+    h('div', { class: 'top' }, h('h1', {}, 'أهلًا ' + (me().name || '') + ' 👋'), h('button', { class: 'btn pri big', onclick: () => opDlg() }, ic('plus'), 'تسجيل عملية'), h('button', { class: 'btn ok big', onclick: () => payDlg() }, ic('pay'), 'تسجيل دفعة'), h('button', { class: 'btn big', onclick: () => customerDlg() }, ic('users'), 'عميل جديد')),
+    h('div', { class: 'card', style: { marginBottom: '16px' } }, quickSearch()),
+    h('div', { class: 'grid g4' }, kpi('عدد العملاء', String(TOT.customers), TOT.debtors + ' عليهم فلوس', 'pri', 'users'), kpi('المستحق على العملاء', M(TOT.due), TOT.credit ? 'وليهم عندنا ' + fm(TOT.credit) : 'الفلوس اللي لسه متدفعتش', 'bad', 'due'), kpi('اللي اتحصّل', M(TOT.paid), 'كل الدفعات', 'ok', 'money'), kpi('قيمة الشغل المسجل', M(TOT.work), 'كل العمليات', 'sky', 'work')),
+    h('div', { class: 'grid g2', style: { marginTop: '16px' } },
+      h('div', { class: 'card' }, h('h3', {}, 'آخر العمليات'), recent.length ? h('div', { class: 'list' }, recent.map(r => { const c = CUST.get(r.x.customer); return h('a', { class: 'it', href: '#/c/' + c.id, style: { color: 'inherit' } }, h('div', { class: 'av' + (r.k === 'pay' ? ' pay' : '') }, r.k === 'pay' ? ic('pay') : ic('work')), h('div', { class: 'tx' }, h('b', {}, c.name), h('span', { class: 'small mut' }, r.k === 'op' ? 'عملية ' + r.x.no + ': ' + itemsText(r.x) : 'دفعة ' + (r.x.method === 'transfer' ? 'تحويل' : 'كاش')), h('div', { class: 'small mut' }, dshow(r.x.date) + ' • ' + uname(r.x.created_by))), r.k === 'op' ? M(r.x.total) : M(r.x.amount, 'c-ok')); })) : h('div', { class: 'empty' }, 'لسه مفيش عمليات. ابدأ بـ «تسجيل عملية»')),
+      h('div', { class: 'card' }, h('h3', {}, 'عملاء عليهم فلوس'), debt.length ? h('div', { class: 'list' }, debt.map(c => custItem(c))) : h('div', { class: 'empty' }, 'مفيش حد عليه فلوس 👌'), TOT.debtors > 8 ? h('a', { href: '#/customers?f=debt', class: 'btn sm', style: { marginTop: '8px' } }, 'عرض الكل (' + TOT.debtors + ')') : null)),
+    h('div', { class: 'card', style: { marginTop: '16px' } }, h('div', { class: 'row' }, h('h3', { style: { margin: 0 } }, 'الشغل والتحصيل — آخر 6 شهور'), h('div', { class: 'sp' }), h('div', { class: 'legend' }, h('span', {}, h('i', { style: { background: '#6366f1' } }), 'قيمة الشغل'), h('span', {}, h('i', { style: { background: '#10b981' } }), 'المحصّل'))), chart6())
+  ];
+}
+let custQ = '', custF = 'all';
+function pageCustomers(qs) {
+  if (qs.f) custF = qs.f; const box = h('div');
+  const draw = () => { box.innerHTML = ''; const rows = [...CUST.values()].filter(c => match(custQ, c.name, c.phone, c.address) && (custF === 'all' || (custF === 'debt' && S.get(c.id).bal > 0))).sort((a, b) => custF === 'debt' ? S.get(b.id).bal - S.get(a.id).bal : (S.get(b.id).last || '').localeCompare(S.get(a.id).last || '') || b.id - a.id);
+    if (!rows.length) { box.appendChild(h('div', { class: 'empty' }, CUST.size ? 'مفيش نتائج' : 'لسه مفيش عملاء. اضغط «عميل جديد»')); return; }
+    const sum = rows.reduce((a, c) => a + Math.max(S.get(c.id).bal, 0), 0);
+    box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'العميل'), h('th', { class: 'hide-m' }, 'الهاتف'), h('th', { class: 'n hide-m' }, 'إجمالي الشغل'), h('th', { class: 'n hide-m' }, 'المدفوع'), h('th', { class: 'n' }, 'الباقي'), h('th', { class: 'hide-m' }, 'آخر تعامل'))),
+      h('tbody', {}, rows.map(c => { const s = S.get(c.id); return h('tr', { class: 'click', onclick: () => go('#/c/' + c.id) }, h('td', {}, h('b', {}, c.name), h('div', { class: 'small mut num', style: { display: 'block' } }, c.phone || '')), h('td', { class: 'hide-m' }, h('span', { class: 'num' }, c.phone || '—')), h('td', { class: 'n hide-m' }, M(s.work)), h('td', { class: 'n hide-m' }, M(s.paid, 'c-ok')), h('td', { class: 'n' }, balBadge(s.bal)), h('td', { class: 'hide-m small' }, dshow(s.last))); })),
+      h('tfoot', {}, h('tr', {}, h('td', {}, rows.length + ' عميل'), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td', { class: 'n' }, M(sum)), h('td', { class: 'hide-m' }))))));
+  };
+  const s = h('input', { type: 'search', value: custQ, placeholder: 'بحث بالاسم أو الهاتف…', oninput: e => { custQ = e.target.value; draw(); } });
+  const f = h('select', { onchange: e => { custF = e.target.value; draw(); }, style: { minHeight: '48px', borderRadius: '14px', border: '1px solid var(--line)', padding: '0 12px', background: '#fff' } }, h('option', { value: 'all' }, 'كل العملاء'), h('option', { value: 'debt' }, 'اللي عليهم فلوس')); f.value = custF;
+  draw();
+  return [h('div', { class: 'top' }, h('h1', {}, 'العملاء'), h('button', { class: 'btn pri big', onclick: () => customerDlg() }, ic('plus'), 'عميل جديد')), h('div', { class: 'row', style: { marginBottom: '14px' } }, h('div', { class: 'search' }, ic('search'), s), f), box];
+}
+let cTab = 'ops';
+function opCard(o) {
+  const v = OPV.get(o.id) || { paid: 0, rem: o.total }; const edited = o.updated_at && o.updated_at !== o.created_at;
+  return h('div', { class: 'op' }, h('div', { class: 'hd' }, h('b', {}, 'عملية رقم ' + o.no), h('span', { class: 'mut' }, dshow(o.date)), h('div', { class: 'sp' }), v.rem > 0 ? h('span', { class: 'badge b-bad' }, 'باقي ', M(v.rem)) : h('span', { class: 'badge b-ok' }, 'مدفوعة'),
+    can('edit') ? h('button', { class: 'btn sm', onclick: () => opDlg(null, o) }, ic('edit'), 'تعديل') : null, can('delete') ? h('button', { class: 'btn sm bad', onclick: () => delOp(o) }, ic('trash')) : null),
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'البيان'), h('th', { class: 'n' }, 'العدد'), h('th', { class: 'n' }, 'السعر'), h('th', { class: 'n' }, 'الإجمالي'))), h('tbody', {}, o.items.map(i => h('tr', {}, h('td', {}, i.desc), h('td', { class: 'n' }, h('span', { class: 'num' }, String(i.qty))), h('td', { class: 'n' }, M(i.price)), h('td', { class: 'n' }, M(i.total)))))),
+    h('div', { class: 'ft' }, h('span', {}, 'الإجمالي: ', h('b', {}, M(o.total))), h('span', { class: 'c-ok' }, 'المدفوع: ', h('b', {}, M(v.paid))), h('span', { class: v.rem > 0 ? 'c-bad' : '' }, 'الباقي: ', h('b', {}, M(v.rem))), h('div', { class: 'sp' }),
+      v.rem > 0 ? h('button', { class: 'btn sm ok', onclick: () => payDlg(o.customer, null, o.id) }, 'دفعة على العملية') : null),
+    o.notes ? h('div', { class: 'small mut', style: { padding: '0 14px 10px' } }, '📝 ' + o.notes) : null,
+    h('div', { class: 'small mut', style: { padding: '0 14px 10px' } }, 'سجّلها ' + uname(o.created_by) + ' • ' + tshow(o.created_at) + (edited ? ' — آخر تعديل: ' + uname(o.updated_by) + ' • ' + tshow(o.updated_at) : '')));
+}
+function statement(cid, from, to) {
+  const s = S.get(cid); const ev = [...s.ops.map(o => ({ d: o.date, id: o.id, k: 0, desc: 'عملية ' + o.no + ': ' + itemsText(o), dr: o.total, cr: 0 })), ...s.pays.map(p => ({ d: p.date, id: p.id, k: 1, desc: 'دفعة ' + p.no + (p.method === 'transfer' ? ' (تحويل)' : ' (كاش)') + (p.notes ? ' — ' + p.notes : ''), dr: 0, cr: p.amount }))].sort((a, b) => a.d.localeCompare(b.d) || a.k - b.k || a.id - b.id);
+  let open = 0; const rows = []; let bal = 0;
+  for (const e of ev) { if (from && e.d < from) { open += e.dr - e.cr; continue; } if (to && e.d > to) continue; rows.push(e); }
+  bal = open; for (const r of rows) { bal += r.dr - r.cr; r.bal = bal; }
+  return { open, rows, close: bal, dr: rows.reduce((a, r) => a + r.dr, 0), cr: rows.reduce((a, r) => a + r.cr, 0) };
+}
+function pageCustomer(id) {
+  const c = CUST.get(id); if (!c) return [h('div', { class: 'empty' }, 'العميل غير موجود. ', h('a', { href: '#/customers' }, 'رجوع للعملاء'))];
+  const s = S.get(id); const tabsBox = h('div');
+  const tab = (k, t) => h('button', { class: cTab === k ? 'on' : '', onclick: () => { cTab = k; drawTab(); tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); }, 'data-k': k }, t);
+  const tabs = h('div', { class: 'tabs' }, tab('ops', 'العمليات (' + s.ops.length + ')'), tab('pays', 'الدفعات (' + s.pays.length + ')'), tab('st', 'كشف الحساب'));
+  let from = '', to = '';
+  const stRep = () => { const st = statement(id, from, to); return { file: 'statement-' + id, title: 'كشف حساب: ' + c.name, sub: (from || to) ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل التعاملات', summary: [['إجمالي الشغل', fm(st.dr)], ['المدفوع', fm(st.cr)], ['المتبقي عليه', fm(st.close)]].concat(c.phone ? [['الهاتف', c.phone]] : []), cols: [{ h: 'التاريخ' }, { h: 'البيان' }, { h: 'عليه', n: 1 }, { h: 'دفع', n: 1 }, { h: 'الرصيد', n: 1 }], rows: (from ? [['', 'رصيد سابق', '', '', st.open]] : []).concat(st.rows.map(r => [dshow(r.d), r.desc, r.dr || '', r.cr || '', r.bal])), foot: ['', 'الإجمالي', st.dr, st.cr, st.close] }; };
+  const drawTab = () => {
+    tabsBox.innerHTML = '';
+    if (cTab === 'ops') { const list = s.ops.slice().reverse(); tabsBox.appendChild(list.length ? h('div', {}, list.map(opCard)) : h('div', { class: 'empty' }, 'مفيش عمليات للعميل ده لسه. ', h('button', { class: 'btn pri', onclick: () => opDlg(id) }, 'إضافة عملية'))); }
+    if (cTab === 'pays') { const list = s.pays.slice().reverse(); tabsBox.appendChild(list.length ? h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'رقم'), h('th', {}, 'التاريخ'), h('th', { class: 'n' }, 'المبلغ'), h('th', {}, 'على'), h('th', { class: 'hide-m' }, 'طريقة'), h('th', { class: 'hide-m' }, 'سجلها'), h('th', {}))), h('tbody', {}, list.map(p => { const o = p.op ? D.ops.find(x => x.id === p.op) : null; return h('tr', {}, h('td', {}, p.no), h('td', {}, dshow(p.date)), h('td', { class: 'n' }, M(p.amount, 'c-ok')), h('td', { class: 'small' }, o ? 'عملية ' + o.no : 'الحساب', p.notes ? h('div', { class: 'mut' }, p.notes) : null), h('td', { class: 'hide-m' }, p.method === 'transfer' ? 'تحويل' : 'كاش'), h('td', { class: 'hide-m small mut' }, uname(p.created_by)), h('td', {}, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, can('edit') ? h('button', { class: 'btn sm', onclick: () => payDlg(null, p) }, ic('edit')) : null, can('delete') ? h('button', { class: 'btn sm bad', onclick: () => delPay(p) }, ic('trash')) : null))); })), h('tfoot', {}, h('tr', {}, h('td', {}, 'الإجمالي'), h('td'), h('td', { class: 'n' }, M(s.paid)), h('td'), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td'))))) : h('div', { class: 'empty' }, 'مفيش دفعات لسه')); }
+    if (cTab === 'st') {
+      const f = inp({ type: 'date', value: from, onchange: e => { from = e.target.value; drawSt(); } }), t = inp({ type: 'date', value: to, onchange: e => { to = e.target.value; drawSt(); } }); const box = h('div');
+      const drawSt = () => { box.innerHTML = ''; const r = stRep(); box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, r.cols.map(x => h('th', { class: x.n ? 'n' : '' }, x.h)))), h('tbody', {}, r.rows.length ? r.rows.map(row => h('tr', {}, row.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, r.cols[i].n && v !== '' ? M(v, i === 4 && v > 0 ? 'c-bad' : '') : v)))) : h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'مفيش حركة في الفترة دي'))), h('tfoot', {}, h('tr', {}, r.foot.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, typeof v === 'number' ? M(v) : v))))))); };
+      tabsBox.appendChild(h('div', { class: 'row', style: { marginBottom: '12px' } }, fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), repBtns(stRep))); tabsBox.appendChild(box); drawSt();
+    }
+  };
+  drawTab();
+  return [
+    h('div', { class: 'top' }, h('a', { href: '#/customers', class: 'btn sm ghost' }, ic('back'), 'العملاء'), h('div', { class: 'sp' })),
+    h('div', { class: 'card', style: { marginBottom: '16px' } }, h('div', { class: 'chead' }, h('div', { class: 'av' }, c.name.trim()[0] || '؟'), h('div', { style: { flex: 1, minWidth: '200px' } }, h('h1', { style: { margin: 0, fontSize: '1.4rem' } }, c.name), h('div', { class: 'info' }, c.phone ? h('span', { class: 'num' }, '📞 ' + c.phone) : null, c.address ? h('span', {}, '📍 ' + c.address) : null, h('span', {}, 'من ' + dshow((c.created_at || '').slice(0, 10))), s.last ? h('span', {}, 'آخر تعامل ' + dshow(s.last)) : null), c.notes ? h('div', { class: 'small mut', style: { marginTop: '6px' } }, '📝 ' + c.notes) : null),
+      h('div', { class: 'row' }, can('edit') ? h('button', { class: 'btn sm', onclick: () => customerDlg(c) }, ic('edit'), 'تعديل البيانات') : null, can('delete') && !s.ops.length && !s.pays.length ? h('button', { class: 'btn sm bad', onclick: async () => { const r = await reasonDlg('حذف العميل ' + c.name); if (!r) return; try { await api('POST', '/api/customers/' + id + '/delete', { reason: r }); toast('تم الحذف', 'ok'); await load(); go('#/customers'); } catch (e) { toast(e.message, 'err'); } } }, ic('trash')) : null))),
+    h('div', { class: 'grid g3 k3' }, kpi('إجمالي الشغل', M(s.work), s.ops.length + ' عملية', 'sky', 'work'), kpi('إجمالي المدفوع', M(s.paid), s.pays.length + ' دفعة', 'ok', 'money'), kpi(s.bal >= 0 ? 'المتبقي عليه' : 'ليه عندنا', M(Math.abs(s.bal)), s.bal > 0 ? 'لسه متدفعش' : s.bal < 0 ? 'دفع زيادة' : 'الحساب خالص', s.bal > 0 ? 'bad' : 'ok', 'due')),
+    h('div', { class: 'row acts', style: { margin: '16px 0' } }, h('button', { class: 'btn pri big', onclick: () => opDlg(id) }, ic('plus'), 'إضافة عملية جديدة'), h('button', { class: 'btn ok big', onclick: () => payDlg(id) }, ic('pay'), 'إضافة دفعة'), h('button', { class: 'btn big', onclick: () => { cTab = 'st'; render(); } }, ic('print'), 'كشف الحساب')),
+    h('div', { class: 'card' }, tabs, tabsBox)];
+}
+// ---- التقارير ----
+let rep = { tab: 'due', from: '', to: '', only: true };
+function pageOps(kind) {
+  const isPay = kind === 'pays'; let q = ''; const box = h('div'); let from = rep.from, to = rep.to;
+  const data = () => (isPay ? D.payments : D.ops).filter(x => !x.deleted && CUST.has(x.customer) && (!from || x.date >= from) && (!to || x.date <= to) && match(q, CUST.get(x.customer).name, isPay ? x.notes : itemsText(x), String(x.no))).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  const mk = () => { const rows = data(); return isPay ? { file: 'payments', title: 'المدفوعات', sub: from || to ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل الفترات', cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'طريقة' }, { h: 'ملاحظات' }, { h: 'المبلغ', n: 1 }], rows: rows.map(p => [dshow(p.date), p.no, CUST.get(p.customer).name, p.method === 'transfer' ? 'تحويل' : 'كاش', p.notes || '', p.amount]), foot: ['', '', rows.length + ' دفعة', '', '', rows.reduce((a, p) => a + p.amount, 0)], ids: rows.map(p => p.customer) }
+    : { file: 'operations', title: 'العمليات', sub: from || to ? 'من ' + (dshow(from) || 'البداية') + ' إلى ' + (dshow(to) || dshow(today())) : 'كل الفترات', cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'البنود' }, { h: 'الإجمالي', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'الباقي', n: 1 }], rows: rows.map(o => { const v = OPV.get(o.id); return [dshow(o.date), o.no, CUST.get(o.customer).name, itemsText(o), o.total, v.paid, v.rem]; }), foot: ['', '', rows.length + ' عملية', '', rows.reduce((a, o) => a + o.total, 0), rows.reduce((a, o) => a + OPV.get(o.id).paid, 0), rows.reduce((a, o) => a + OPV.get(o.id).rem, 0)], ids: rows.map(o => o.customer) }; };
+  const draw = () => { box.innerHTML = ''; const r = mk(); box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, r.cols.map((c, i) => h('th', { class: (c.n ? 'n' : '') + (i === 1 || i === 3 && isPay || i === 4 && isPay ? ' hide-m' : '') }, c.h)))), h('tbody', {}, r.rows.length ? r.rows.map((row, ri) => h('tr', { class: 'click', onclick: () => go('#/c/' + r.ids[ri]) }, row.map((v, i) => h('td', { class: (r.cols[i].n ? 'n' : '') + (i === 1 || i === 3 && isPay || i === 4 && isPay ? ' hide-m' : '') + (i === 3 && !isPay ? ' small' : '') }, r.cols[i].n ? M(v, i === 6 && v > 0 ? 'c-bad' : '') : v)))) : h('tr', {}, h('td', { colspan: r.cols.length, class: 'empty' }, 'مفيش بيانات'))), h('tfoot', {}, h('tr', {}, r.foot.map((v, i) => h('td', { class: (r.cols[i].n ? 'n' : '') + (i === 1 || i === 3 && isPay || i === 4 && isPay ? ' hide-m' : '') }, typeof v === 'number' && r.cols[i].n ? M(v) : v))))))); };
+  const f = inp({ type: 'date', value: from, onchange: e => { from = rep.from = e.target.value; draw(); } }), t = inp({ type: 'date', value: to, onchange: e => { to = rep.to = e.target.value; draw(); } });
+  draw();
+  return [h('div', { class: 'top' }, h('h1', {}, isPay ? 'المدفوعات' : 'العمليات'), isPay ? h('button', { class: 'btn ok big', onclick: () => payDlg() }, ic('pay'), 'تسجيل دفعة') : h('button', { class: 'btn pri big', onclick: () => opDlg() }, ic('plus'), 'تسجيل عملية')),
+    h('div', { class: 'row', style: { marginBottom: '12px', alignItems: 'flex-end' } }, h('div', { class: 'search', style: { maxWidth: '360px' } }, ic('search'), h('input', { type: 'search', placeholder: 'بحث…', oninput: e => { q = e.target.value; draw(); } })), fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), can('reports') ? repBtns(mk) : null), box];
+}
+function pageReports() {
+  if (!can('reports')) return [h('div', { class: 'empty' }, 'التقارير مش متاحة لحسابك')];
+  const box = h('div');
+  const presets = h('select', { style: { minHeight: '46px', borderRadius: '12px', border: '1px solid var(--line)', padding: '0 10px' }, onchange: e => { const t = today(); const v = e.target.value; if (v === 'm') { rep.from = t.slice(0, 8) + '01'; rep.to = t; } if (v === 'pm') { const d = new Date(t.slice(0, 8) + '01T00:00:00Z'); d.setUTCDate(0); rep.to = d.toISOString().slice(0, 10); rep.from = rep.to.slice(0, 8) + '01'; } if (v === 'y') { rep.from = t.slice(0, 4) + '-01-01'; rep.to = t; } if (v === 'w') { rep.from = addDays(t, -6); rep.to = t; } if (v === 'all') { rep.from = ''; rep.to = ''; } f.value = rep.from; tt.value = rep.to; draw(); } },
+    h('option', { value: '' }, 'اختار فترة سريعة…'), h('option', { value: 'w' }, 'آخر 7 أيام'), h('option', { value: 'm' }, 'الشهر ده'), h('option', { value: 'pm' }, 'الشهر اللي فات'), h('option', { value: 'y' }, 'السنة دي'), h('option', { value: 'all' }, 'كل الفترات'));
+  const f = inp({ type: 'date', value: rep.from, onchange: e => { rep.from = e.target.value; draw(); } }), tt = inp({ type: 'date', value: rep.to, onchange: e => { rep.to = e.target.value; draw(); } });
+  const sub = () => rep.from || rep.to ? 'من ' + (dshow(rep.from) || 'البداية') + ' إلى ' + (dshow(rep.to) || dshow(today())) : 'كل الفترات';
+  const mkDue = () => { const to = rep.to; const rows = []; for (const c of CUST.values()) { const s = S.get(c.id); const w = s.ops.filter(o => !to || o.date <= to).reduce((a, o) => a + o.total, 0), p = s.pays.filter(x => !to || x.date <= to).reduce((a, x) => a + x.amount, 0); if (rep.only && w - p === 0) continue; rows.push([c.name, c.phone || '', w, p, w - p]); } rows.sort((a, b) => b[4] - a[4]); return { file: 'customers-due', title: 'العملاء والمبالغ المستحقة', sub: 'حتى ' + dshow(to || today()), cols: [{ h: 'العميل' }, { h: 'الهاتف' }, { h: 'إجمالي الشغل', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'المتبقي', n: 1 }], rows, foot: [rows.length + ' عميل', '', rows.reduce((a, r) => a + r[2], 0), rows.reduce((a, r) => a + r[3], 0), rows.reduce((a, r) => a + r[4], 0)] }; };
+  const mkPays = () => { const rows = D.payments.filter(p => !p.deleted && CUST.has(p.customer) && (!rep.from || p.date >= rep.from) && (!rep.to || p.date <= rep.to)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id); return { file: 'payments-report', title: 'تقرير المدفوعات', sub: sub(), cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'طريقة' }, { h: 'سجلها' }, { h: 'المبلغ', n: 1 }], rows: rows.map(p => [dshow(p.date), p.no, CUST.get(p.customer).name, p.method === 'transfer' ? 'تحويل' : 'كاش', uname(p.created_by), p.amount]), foot: [rows.length + ' دفعة', '', '', '', '', rows.reduce((a, p) => a + p.amount, 0)] }; };
+  const mkOps = () => { const rows = D.ops.filter(o => !o.deleted && CUST.has(o.customer) && (!rep.from || o.date >= rep.from) && (!rep.to || o.date <= rep.to)).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id); return { file: 'operations-report', title: 'تقرير العمليات', sub: sub(), cols: [{ h: 'التاريخ' }, { h: 'رقم' }, { h: 'العميل' }, { h: 'البنود' }, { h: 'الإجمالي', n: 1 }, { h: 'المدفوع', n: 1 }, { h: 'الباقي', n: 1 }], rows: rows.map(o => { const v = OPV.get(o.id); return [dshow(o.date), o.no, CUST.get(o.customer).name, itemsText(o), o.total, v.paid, v.rem]; }), foot: [rows.length + ' عملية', '', '', '', rows.reduce((a, o) => a + o.total, 0), rows.reduce((a, o) => a + OPV.get(o.id).paid, 0), rows.reduce((a, o) => a + OPV.get(o.id).rem, 0)] }; };
+  const MK = { due: mkDue, pays: mkPays, ops: mkOps };
+  const tabs = h('div', { class: 'tabs' }, [['due', 'العملاء والمستحقات'], ['pays', 'المدفوعات'], ['ops', 'العمليات']].map(([k, t]) => h('button', { class: rep.tab === k ? 'on' : '', 'data-k': k, onclick: () => { rep.tab = k; tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); draw(); } }, t)));
+  const only = h('label', { class: 'row small', style: { gap: '6px', cursor: 'pointer' } }, h('input', { type: 'checkbox', checked: rep.only, onchange: e => { rep.only = e.target.checked; draw(); } }), 'إخفاء اللي حسابهم خالص');
+  const draw = () => { box.innerHTML = ''; only.style.display = rep.tab === 'due' ? '' : 'none'; const r = MK[rep.tab](); const tot = r.foot;
+    box.appendChild(h('div', { class: 'row', style: { marginBottom: '10px' } }, h('span', { class: 'mut' }, r.sub), h('div', { class: 'sp' }), repBtns(() => MK[rep.tab]())));
+    box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, r.cols.map(c => h('th', { class: c.n ? 'n' : '' }, c.h)))), h('tbody', {}, r.rows.length ? r.rows.map(row => h('tr', {}, row.map((v, i) => h('td', { class: (r.cols[i].n ? 'n' : '') + (r.cols[i].h === 'البنود' ? ' small' : '') }, r.cols[i].n ? M(v, r.cols[i].h.includes('باقي') || r.cols[i].h === 'المتبقي' ? (v > 0 ? 'c-bad' : '') : '') : v)))) : h('tr', {}, h('td', { colspan: r.cols.length, class: 'empty' }, 'مفيش بيانات في الفترة دي'))), h('tfoot', {}, h('tr', {}, tot.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, typeof v === 'number' && r.cols[i].n ? M(v) : v))))))); };
+  draw();
+  return [h('div', { class: 'top' }, h('h1', {}, 'التقارير')), h('div', { class: 'card' }, h('div', { class: 'row', style: { alignItems: 'flex-end', marginBottom: '12px' } }, fld('فترة سريعة', presets), fld('من تاريخ', f), fld('إلى تاريخ', tt), only), tabs, box)];
+}
+// ---- المستخدمون ----
+function userDlg(u) {
+  const name = inp({ value: u ? u.name : '' }), un = inp({ value: u ? u.username : '', dir: 'ltr', readonly: !!u, placeholder: 'ahmed' }), pw = inp({ type: 'password', autocomplete: 'new-password', placeholder: u ? 'اتركها فاضية لو مش هتغيرها' : '8 حروف على الأقل' });
+  const role = h('select', {}, h('option', { value: 'accountant' }, 'محاسب'), h('option', { value: 'manager' }, 'مدير')); role.value = u ? u.role : 'accountant';
+  const ck = (label, v) => { const c = h('input', { type: 'checkbox', checked: v }); return { c, el: h('label', { class: 'row', style: { gap: '8px', cursor: 'pointer' } }, c, label) }; };
+  const ed = ck('يعدّل العمليات والدفعات والعملاء', u ? u.can_edit !== false : true), dl = ck('يحذف (بسبب مكتوب)', u ? !!u.can_delete : false), rp = ck('يشوف التقارير', u ? u.can_reports !== false : true), ac = ck('الحساب شغال', u ? u.active !== false : true);
+  const perms = h('div', { class: 'full card', style: { boxShadow: 'none', display: 'grid', gap: '8px' } }, h('b', {}, 'صلاحيات المحاسب'), ed.el, dl.el, rp.el, h('div', { class: 'small mut' }, 'المحاسب يقدر دايمًا يضيف عملاء وعمليات ودفعات ويشوف الحسابات.'));
+  const sync = () => { perms.style.display = role.value === 'manager' ? 'none' : ''; }; role.addEventListener('change', sync); sync();
+  const m = modal({ title: u ? 'تعديل المستخدم' : 'مستخدم جديد', body: h('div', { class: 'fg' }, fld('الاسم', name), fld('اسم الدخول', un, { hint: '(إنجليزي)' }), fld(u ? 'كلمة سر جديدة' : 'كلمة السر', pw), fld('النوع', role), perms, u ? h('div', { class: 'full' }, ac.el) : null),
+    foot: [busyBtn('حفظ', 'pri big', async () => { const b = { name: name.value, username: un.value, role: role.value, can_edit: ed.c.checked, can_delete: dl.c.checked, can_reports: rp.c.checked, active: u ? ac.c.checked : true }; if (pw.value) b.password = pw.value; if (u) await api('PUT', '/api/users/' + u.id, b); else { if (!pw.value) throw new Error('اكتب كلمة السر'); await api('POST', '/api/users', b); } m.close(); toast('تم الحفظ', 'ok'); await load(); render(); }), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] });
+}
+function pageUsers() {
+  const box = h('div', { class: 'empty' }, 'جارٍ التحميل…');
+  api('GET', '/api/users').then(r => { box.className = ''; box.innerHTML = ''; box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'الاسم'), h('th', {}, 'اسم الدخول'), h('th', {}, 'النوع'), h('th', { class: 'hide-m' }, 'الصلاحيات'), h('th', { class: 'hide-m' }, 'آخر دخول'), h('th', {}))), h('tbody', {}, r.users.map(u => h('tr', {}, h('td', {}, h('b', {}, u.name), u.active === false ? h('span', { class: 'badge b-mut', style: { marginRight: '6px' } }, 'موقوف') : null), h('td', {}, h('span', { class: 'num' }, u.username)), h('td', {}, u.role === 'manager' ? h('span', { class: 'badge b-pri' }, 'مدير') : h('span', { class: 'badge b-mut' }, 'محاسب')), h('td', { class: 'hide-m small' }, u.role === 'manager' ? 'كل حاجة' : [u.can_edit !== false ? 'تعديل' : null, u.can_delete ? 'حذف' : null, u.can_reports !== false ? 'تقارير' : null].filter(Boolean).join('، ') || 'إضافة فقط'), h('td', { class: 'hide-m small' }, tshow(u.last_login) || '—'), h('td', {}, h('button', { class: 'btn sm', onclick: () => userDlg(u) }, ic('edit'), 'تعديل')))))))); }).catch(e => { box.textContent = e.message; });
+  return [h('div', { class: 'top' }, h('h1', {}, 'المستخدمون'), h('button', { class: 'btn pri big', onclick: () => userDlg() }, ic('plus'), 'مستخدم جديد')), h('div', { class: 'card' }, box)];
+}
+function pageAudit() {
+  const box = h('div', { class: 'empty' }, 'جارٍ التحميل…'); let rows = [], q = '';
+  const A = { create: ['إضافة', 'b-ok'], update: ['تعديل', 'b-amb'], delete: ['حذف', 'b-bad'], login: ['دخول', 'b-mut'], setup: ['تهيئة', 'b-pri'], restore: ['استعادة', 'b-bad'], import: ['نقل', 'b-pri'] };
+  const draw = () => { box.className = ''; box.innerHTML = ''; const list = rows.filter(r => match(q, r.uname, r.desc, r.reason)).slice(0, 500); box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'الوقت'), h('th', {}, 'المستخدم'), h('th', {}, 'الحدث'), h('th', {}, 'التفاصيل'))), h('tbody', {}, list.map(r => h('tr', {}, h('td', { class: 'small' }, h('span', { class: 'num' }, tshow(r.at))), h('td', {}, r.uname), h('td', {}, h('span', { class: 'badge ' + (A[r.action] || ['', 'b-mut'])[1] }, (A[r.action] || [r.action])[0])), h('td', { class: 'small' }, r.desc, r.reason ? h('div', { class: 'mut' }, 'السبب: ' + r.reason) : null))))))); };
+  api('GET', '/api/audit').then(r => { rows = r.rows; draw(); }).catch(e => { box.textContent = e.message; });
+  return [h('div', { class: 'top' }, h('h1', {}, 'سجل التعديلات')), h('div', { class: 'row', style: { marginBottom: '12px' } }, h('div', { class: 'search' }, ic('search'), h('input', { type: 'search', placeholder: 'بحث في السجل…', oninput: e => { q = e.target.value; draw(); } }))), h('div', { class: 'card' }, h('p', { class: 'mut small', style: { marginTop: 0 } }, 'كل إضافة وتعديل وحذف بيتسجل هنا باسم اللي عمله ووقته، ومحدش يقدر يمسحه.'), box)];
+}
+function pageSettings() {
+  const out = [h('div', { class: 'top' }, h('h1', {}, 'الإعدادات'))];
+  // حسابي
+  const old = inp({ type: 'password', autocomplete: 'current-password' }), nw = inp({ type: 'password', autocomplete: 'new-password' });
+  out.push(h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h3', {}, 'حسابي — ' + me().name + ' (' + (isMgr() ? 'مدير' : 'محاسب') + ')'), h('div', { class: 'fg' }, fld('كلمة السر الحالية', old), fld('كلمة السر الجديدة', nw)), h('div', { class: 'row', style: { marginTop: '12px' } }, busyBtn('تغيير كلمة السر', 'pri', async () => { const r = await api('POST', '/api/me/password', { old: old.value, password: nw.value }); TOKEN = r.token; localStorage.setItem('lg_token', TOKEN); old.value = nw.value = ''; toast('تم تغيير كلمة السر', 'ok'); }), h('button', { class: 'btn bad', onclick: logout }, ic('out'), 'تسجيل الخروج'))));
+  if (!isMgr()) return out;
+  const st = D.settings || {}; const co = inp({ value: st.company || '' }), ph = inp({ value: st.phone || '' }), ad = inp({ value: st.address || '' });
+  out.push(h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h3', {}, 'بيانات الورشة (بتظهر في الطباعة)'), h('div', { class: 'fg' }, fld('اسم الورشة', co), fld('التليفون', ph), fld('العنوان', ad, { full: true })), h('div', { style: { marginTop: '12px' } }, busyBtn('حفظ', 'pri', async () => { await api('PUT', '/api/settings', { company: co.value, phone: ph.value, address: ad.value }); toast('تم الحفظ', 'ok'); await load(); render(); }))));
+  const bl = h('div', { class: 'mut' }, 'جارٍ التحميل…');
+  const loadB = () => api('GET', '/api/backups').then(r => { bl.innerHTML = ''; bl.className = ''; bl.appendChild(h('p', { class: 'small mut' }, 'السيرفر بياخد نسخة كاملة كل 24 ساعة تلقائيًا ويحتفظ بآخر ' + r.keep + ' نسخة داخل قاعدة البيانات.')); if (!r.list.length) bl.appendChild(h('div', { class: 'empty' }, 'لسه مفيش نسخ')); else bl.appendChild(h('div', { class: 'tw' }, h('table', {}, h('tbody', {}, r.list.slice(0, 10).map(s => h('tr', {}, h('td', { class: 'small' }, h('span', { class: 'num' }, tshow(s.at))), h('td', {}, s.label), h('td', { class: 'n small' }, Math.ceil(s.bytes / 1024) + ' KB'), h('td', {}, h('button', { class: 'btn sm', onclick: async () => { try { const d = await api('GET', '/api/backups/' + s.id); download('ledger-backup-' + s.at.slice(0, 10) + '.json', new Blob([JSON.stringify(d)], { type: 'application/json' })); } catch (e) { toast(e.message, 'err'); } } }, 'تنزيل')))))))); }).catch(e => { bl.textContent = e.message; });
+  const file = h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; let d; try { d = JSON.parse(await f.text()); } catch (x) { return toast('الملف مش نسخة صحيحة', 'err'); } if (!d || d.app !== 'workshop-ledger') return toast('الملف ده مش نسخة من الدفتر', 'err'); if (!(await confirmDlg('هيتم استبدال كل العملاء والعمليات والدفعات الحالية بالنسخة اللي بتاريخ ' + tshow(d.at) + ' (' + d.rows.customers.length + ' عميل). السيرفر هياخد نسخة من الوضع الحالي قبل الاستبدال. متأكد؟', 'استعادة', true))) return; try { await api('POST', '/api/restore', { data: d }); toast('تمت الاستعادة', 'ok'); await load(); render(); } catch (x) { toast(x.message, 'err'); } } });
+  out.push(h('div', { class: 'card' }, h('h3', {}, 'النسخ الاحتياطي'), h('div', { class: 'row', style: { marginBottom: '12px' } }, busyBtn('خد نسخة على السيرفر دلوقتي', 'pri', async () => { await api('POST', '/api/backups/take'); toast('تم أخذ نسخة', 'ok'); loadB(); }), busyBtn('نزّل نسخة على الجهاز ده', '', async () => { const d = await api('GET', '/api/backup'); download('ledger-backup-' + today() + '.json', new Blob([JSON.stringify(d)], { type: 'application/json' })); }), h('button', { class: 'btn bad', onclick: () => file.click() }, 'استعادة من ملف'), file), bl));
+  loadB(); return out;
+}
+// ================= الدخول والتهيئة =================
+async function pageLogin() {
+  let info = {}; try { info = await (await fetch('/api/ping')).json(); } catch (e) { }
+  const root = h('div', { class: 'login' }); const card = h('div', { class: 'card' }, h('img', { src: 'icon.svg', alt: '' }));
+  if (info.setup === false) {
+    const code = inp({ placeholder: 'كود التهيئة من إعدادات السيرفر' }), co = inp({ placeholder: 'اسم الورشة' }), nm = inp({ placeholder: 'اسمك' }), un = inp({ dir: 'ltr', placeholder: 'admin' }), pw = inp({ type: 'password', autocomplete: 'new-password' });
+    card.append(h('h1', {}, 'تجهيز الدفتر لأول مرة'), h('p', { class: 'mut', style: { textAlign: 'center' } }, 'هتعمل حساب المدير'), h('form', { onsubmit: async e => { e.preventDefault(); try { const r = await api('POST', '/api/setup', { code: code.value, company: co.value, name: nm.value, username: un.value, password: pw.value }); TOKEN = r.token; localStorage.setItem('lg_token', TOKEN); render(); } catch (x) { toast(x.message, 'err'); } } }, info.needCode ? fld('كود التهيئة', code) : null, fld('اسم الورشة', co), fld('اسمك', nm), fld('اسم الدخول (إنجليزي)', un), fld('كلمة السر', pw), h('button', { class: 'btn pri big', type: 'submit' }, 'ابدأ')));
+  } else {
+    const un = inp({ dir: 'ltr', autocomplete: 'username', autocapitalize: 'none' }), pw = inp({ type: 'password', autocomplete: 'current-password' }); const b = h('button', { class: 'btn pri big', type: 'submit' }, 'دخول');
+    card.append(h('h1', {}, info.company || 'دفتر حسابات الورشة'), h('p', { class: 'mut', style: { textAlign: 'center', margin: 0 } }, 'سجّل الدخول للمتابعة'), h('form', { onsubmit: async e => { e.preventDefault(); b.disabled = true; try { const r = await api('POST', '/api/login', { username: un.value, password: pw.value }); TOKEN = r.token; localStorage.setItem('lg_token', TOKEN); render(); } catch (x) { toast(x.message, 'err'); } finally { b.disabled = false; } } }, fld('اسم الدخول', un), fld('كلمة السر', pw), b));
+    if (!info.ok && info.setup === undefined) card.append(h('p', { class: 'small mut', style: { textAlign: 'center' } }, 'السيرفر ممكن يكون نايم، أول فتح بياخد لحد دقيقة.'));
+  }
+  root.appendChild(card); return root;
+}
+// ================= التوجيه والإطار =================
+const go = hash => { if (location.hash === hash) render(); else location.hash = hash; };
+function route() { const raw = (location.hash || '#/').slice(1); const [p, qs] = raw.split('?'); const q = Object.fromEntries(new URLSearchParams(qs || '')); const parts = p.split('/').filter(Boolean); return { name: parts[0] || 'home', id: parts[1] ? Number(parts[1]) : null, q }; }
+const NAV = () => [['home', 'الرئيسية', 'home'], ['customers', 'العملاء', 'users'], ['ops', 'العمليات', 'ops'], ['pays', 'المدفوعات', 'pay'], can('reports') ? ['reports', 'التقارير', 'chart'] : null, isMgr() ? ['users', 'المستخدمون', 'users'] : null, isMgr() ? ['audit', 'سجل التعديلات', 'log'] : null, ['settings', 'الإعدادات', 'gear']].filter(Boolean);
+let rendering = false, again = false;
+async function render() {
+  if (rendering) { again = true; return; } rendering = true; again = false;
+  try {
+    const app = $('#app');
+    if (!TOKEN) { app.innerHTML = ''; app.appendChild(await pageLogin()); return; }
+    if (!D) { try { await load(); } catch (e) { if (!TOKEN) { app.innerHTML = ''; app.appendChild(await pageLogin()); return; } app.innerHTML = ''; app.appendChild(h('div', { class: 'boot' }, h('p', {}, e.message), h('button', { class: 'btn pri', onclick: () => { rendering = false; render(); } }, 'حاول تاني'))); return; } }
+    const r = route(); const cur = r.name === 'c' ? 'customers' : r.name;
+    const content = r.name === 'customers' ? pageCustomers(r.q) : r.name === 'c' ? pageCustomer(r.id) : r.name === 'ops' ? pageOps('ops') : r.name === 'pays' ? pageOps('pays') : r.name === 'reports' ? pageReports() : r.name === 'users' && isMgr() ? pageUsers() : r.name === 'audit' && isMgr() ? pageAudit() : r.name === 'settings' ? pageSettings() : pageDash();
+    const y = window.scrollY; const same = app.dataset.route === location.hash;
+    const side = h('aside', { class: 'side' }, h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '' }), h('div', {}, D.settings.company || 'الورشة', h('small', {}, 'دفتر الحسابات'))), h('nav', { class: 'nav' }, NAV().map(([k, t, i]) => h('a', { href: '#/' + (k === 'home' ? '' : k), class: cur === k ? 'on' : '' }, ic(i), t))), h('div', { class: 'who' }, h('b', {}, me().name), isMgr() ? 'مدير' : 'محاسب'));
+    const mob = h('nav', { class: 'mob' }, h('a', { href: '#/', class: cur === 'home' ? 'on' : '' }, ic('home'), 'الرئيسية'), h('a', { href: '#/customers', class: cur === 'customers' ? 'on' : '' }, ic('users'), 'العملاء'), h('button', { class: 'plus', 'aria-label': 'تسجيل جديد', onclick: newChooser }, ic('plus')), h('a', { href: '#/ops', class: cur === 'ops' ? 'on' : '' }, ic('ops'), 'العمليات'), h('button', { onclick: () => { const m = modal({ title: 'المزيد', body: h('div', { class: 'grid', style: { gap: '8px' } }, NAV().filter(n => !['home', 'customers', 'ops'].includes(n[0])).map(([k, t, i]) => h('a', { class: 'btn big', href: '#/' + k, onclick: () => m.close(), style: { justifyContent: 'flex-start' } }, ic(i), t)), h('button', { class: 'btn bad big', onclick: () => { m.close(); logout(); } }, ic('out'), 'تسجيل الخروج')) }); } }, ic('more'), 'المزيد'));
+    app.innerHTML = ''; app.appendChild(h('div', { class: 'shell' }, side, h('main', { class: 'main' }, content), mob)); app.dataset.route = location.hash;
+    window.scrollTo(0, same ? y : 0);
+  } finally { rendering = false; if (again) setTimeout(render, 0); }
+}
+window.addEventListener('hashchange', render);
+// تحديث تلقائي لو حد تاني سجّل حاجة من جهاز تاني
+setInterval(async () => { if (!TOKEN || !D || document.hidden || openModals || document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; try { const v = await api('GET', '/api/ver'); if (v.ver !== D.ver) { await load(); render(); } } catch (e) { } }, 15000);
+window.__ledger = { get D() { return D; }, S: () => S, OPV: () => OPV, TOT: () => TOT };
+render();
+})();

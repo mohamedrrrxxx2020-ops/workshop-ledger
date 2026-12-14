@@ -1,0 +1,331 @@
+/* دفتر حسابات الورشة — سيرفر بسيط بدون أي حزم (Node فقط)
+   التخزين: Neon (DATABASE_URL) أو ملف JSON محلي للتجربة. المبالغ كلها بالقروش (أعداد صحيحة). */
+'use strict';
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), zlib = require('zlib');
+const PORT = Number(process.env.PORT || 8080);
+const PUB = fs.existsSync(path.join(__dirname, 'public', 'index.html')) ? path.join(__dirname, 'public') : __dirname;   // يعمل سواء الملفات في public/ أو بجوار السيرفر
+const STATIC = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const TABLES = ['users', 'customers', 'ops', 'payments', 'audit'];
+const SNAP_KEEP = 30, SNAP_EVERY = 24 * 3600 * 1000;
+
+// ---------------- التخزين ----------------
+class FilePersist {
+  constructor(file) { this.file = file; this.snapFile = file.replace(/\.json$/, '') + '-backups.json'; }
+  async init() { fs.mkdirSync(path.dirname(this.file), { recursive: true }); }
+  _read() { try { return JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch (e) { return { rows: {}, kv: {} }; } }
+  _write(d) { const tmp = this.file + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(d)); fs.renameSync(tmp, this.file); }
+  async load() { return this._read(); }
+  async save(changes, kv) { const d = this._read(); for (const c of changes) { (d.rows[c.t] = d.rows[c.t] || {})[c.row.id] = c.row; } Object.assign(d.kv, kv); this._write(d); }
+  async replaceRows(tables, rows) { const d = this._read(); for (const t of tables) { d.rows[t] = {}; for (const r of rows[t] || []) d.rows[t][r.id] = r; } this._write(d); }
+  _snaps() { try { return JSON.parse(fs.readFileSync(this.snapFile, 'utf8')); } catch (e) { return []; } }
+  async snapSave(label, data) { const s = this._snaps(); const id = (s.length ? s[s.length - 1].id : 0) + 1; const body = JSON.stringify(data); s.push({ id, at: data.at, label, bytes: body.length, data }); while (s.length > SNAP_KEEP) s.shift(); fs.writeFileSync(this.snapFile, JSON.stringify(s)); return id; }
+  async snapList() { return this._snaps().map(({ id, at, label, bytes }) => ({ id, at, label, bytes })).reverse(); }
+  async snapGet(id) { const x = this._snaps().find(s => s.id === Number(id)); return x ? x.data : null; }
+  async erpUsers() { return []; }
+}
+class NeonPersist {
+  constructor(url) { this.url = url; this.base = process.env.NEON_HTTP_BASE || ('https://' + new URL(url).hostname); }
+  async q(queries) {
+    const body = queries.length === 1 ? queries[0] : { queries };
+    const r = await fetch(this.base + '/sql', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': this.url, 'Neon-Raw-Text-Output': 'true' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error('Neon ' + r.status + ': ' + String(j.message || JSON.stringify(j)).slice(0, 300));
+    return queries.length === 1 ? [j] : (j.results || []);
+  }
+  async init() {
+    await this.q([
+      { query: 'create table if not exists ledger_rows(t text not null, id bigint not null, data jsonb not null, primary key(t,id))' },
+      { query: 'create table if not exists ledger_kv(k text primary key, v jsonb not null)' },
+      { query: 'create table if not exists ledger_backups(id bigserial primary key, at timestamptz not null default now(), label text, bytes int, data jsonb not null)' }]);
+  }
+  _j(v) { return typeof v === 'string' ? JSON.parse(v) : v; }
+  async load() {
+    const kv = {}; for (const r of (await this.q([{ query: 'select k, v from ledger_kv' }]))[0].rows || []) kv[r.k] = this._j(r.v);
+    const rows = {};
+    for (const t of TABLES) { rows[t] = {}; let last = 0; for (;;) { const rs = (await this.q([{ query: 'select id, data from ledger_rows where t=$1 and id>$2 order by id limit 4000', params: [t, String(last)] }]))[0].rows || []; for (const r of rs) { rows[t][r.id] = this._j(r.data); last = Number(r.id); } if (rs.length < 4000) break; } }
+    return { rows, kv };
+  }
+  async save(changes, kv) {
+    const qs = changes.map(c => ({ query: 'insert into ledger_rows(t,id,data) values($1,$2,$3::jsonb) on conflict (t,id) do update set data=excluded.data', params: [c.t, String(c.row.id), JSON.stringify(c.row)] }));
+    for (const [k, v] of Object.entries(kv)) qs.push({ query: 'insert into ledger_kv(k,v) values($1,$2::jsonb) on conflict (k) do update set v=excluded.v', params: [k, JSON.stringify(v)] });
+    await this.q(qs);   // طلب واحد = معاملة واحدة في Neon
+  }
+  async replaceRows(tables, rows) {
+    const qs = [{ query: 'delete from ledger_rows where t = any($1::text[])', params: ['{' + tables.join(',') + '}'] }];
+    for (const t of tables) for (const r of rows[t] || []) qs.push({ query: 'insert into ledger_rows(t,id,data) values($1,$2,$3::jsonb)', params: [t, String(r.id), JSON.stringify(r)] });
+    await this.q(qs);
+  }
+  async snapSave(label, data) { const body = JSON.stringify(data); const r = (await this.q([{ query: 'insert into ledger_backups(at,label,bytes,data) values($1::timestamptz,$2,$3,$4::jsonb) returning id', params: [data.at, label, String(body.length), body] }]))[0].rows || []; await this.q([{ query: 'delete from ledger_backups where id not in (select id from ledger_backups order by id desc limit $1)', params: [String(SNAP_KEEP)] }]); return r[0] ? Number(r[0].id) : null; }
+  async snapList() { return ((await this.q([{ query: 'select id, at, label, bytes from ledger_backups order by id desc limit 100' }]))[0].rows || []).map(r => ({ id: Number(r.id), at: new Date(r.at).toISOString(), label: r.label, bytes: Number(r.bytes) })); }
+  async snapGet(id) { const r = (await this.q([{ query: 'select data from ledger_backups where id=$1', params: [String(Number(id))] }]))[0].rows || []; return r[0] ? this._j(r[0].data) : null; }
+  // نقل حسابات المستخدمين من النظام القديم (نفس قاعدة البيانات) أول مرة فقط
+  async erpUsers() { try { return ((await this.q([{ query: "select data from erp_rows where t='users'" }]))[0].rows || []).map(r => this._j(r.data)); } catch (e) { return []; } }
+}
+const persist = process.env.DATABASE_URL ? new NeonPersist(process.env.DATABASE_URL) : new FilePersist(process.env.DATA_FILE || path.join(__dirname, 'data', 'ledger.json'));
+
+// ---------------- الحالة في الذاكرة ----------------
+const T = {}; for (const t of TABLES) T[t] = new Map();
+let meta = { seq: {}, ver: 0, settings: { company: 'الورشة', phone: '', address: '' } };
+let secret = ''; let lastSnap = null; let snapBusy = false; let booted = false; let bootErr = null;
+let chain = Promise.resolve(); const lock = fn => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
+const nowIso = () => new Date().toISOString();
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const all = t => [...T[t].values()];
+const nid = t => (meta.seq[t] = (meta.seq[t] || 0) + 1);
+
+async function boot() {
+  await persist.init();
+  const d = await persist.load();
+  for (const t of TABLES) for (const r of Object.values((d.rows || {})[t] || {})) T[t].set(r.id, r);
+  if (d.kv && d.kv.meta) meta = Object.assign(meta, d.kv.meta);
+  secret = d.kv && d.kv.secret;
+  if (!secret) { secret = crypto.randomBytes(32).toString('hex'); await persist.save([], { secret }); }
+  if (!T.users.size) {   // أول تشغيل: نقل المستخدمين من النظام القديم إن وُجدوا
+    const old = (await persist.erpUsers()).filter(u => u && u.username && u.active !== false && /^p1:/.test(u.hash || ''));
+    if (old.length) {
+      const ch = []; const map = { super_admin: 'manager', owner: 'manager', admin: 'manager', manager: 'manager' };
+      for (const u of old) { const row = { id: nid('users'), name: u.name || u.username, username: String(u.username).toLowerCase(), role: map[u.role] || 'accountant', salt: u.salt, hash: u.hash, active: true, can_edit: true, can_delete: false, can_reports: true, pwv: 1, created_at: nowIso(), created_by: null, imported: true }; ch.push({ t: 'users', row }); }
+      ch.push({ t: 'audit', row: { id: nid('audit'), at: nowIso(), user: null, uname: 'النظام', action: 'import', t: 'users', rid: null, desc: 'نقل ' + old.length + ' مستخدم من النظام السابق بنفس كلمات السر' } });
+      const c = await persist.erpCompany?.(); if (c) meta.settings.company = c;
+      await persist.save(ch, { meta }); for (const c2 of ch) T[c2.t].set(c2.row.id, c2.row);
+      console.log('نُقل ' + old.length + ' مستخدم من النظام السابق');
+    }
+  }
+  try { const l = await persist.snapList(); lastSnap = l[0] || null; } catch (e) { }
+  booted = true;
+  console.log('جاهز — الإصدار ' + meta.ver + ' — عملاء: ' + T.customers.size + ' — مستخدمون: ' + T.users.size + ' — التخزين: ' + persist.constructor.name);
+}
+// اسم الشركة من النظام القديم
+NeonPersist.prototype.erpCompany = async function () { try { const r = ((await this.q([{ query: "select v from erp_kv where k='meta'" }]))[0].rows || [])[0]; const m = r ? this._j(r.v) : null; return m && m.settings && m.settings.company_name || null; } catch (e) { return null; } };
+
+// كل تعديل: نحفظ في قاعدة البيانات أولًا، وبعد النجاح فقط نحدّث الذاكرة
+async function commit(changes) {
+  const m2 = JSON.parse(JSON.stringify(meta)); m2.ver = meta.ver + 1;
+  await persist.save(changes, { meta: m2 });
+  meta.ver = m2.ver; for (const c of changes) T[c.t].set(c.row.id, c.row);
+  maybeSnapshot();
+}
+function dataSnapshot() { const rows = {}; for (const t of TABLES) rows[t] = all(t).map(r => t === 'users' ? pubUser(r) : r); return { app: 'workshop-ledger', at: nowIso(), ver: meta.ver, settings: meta.settings, rows }; }
+async function takeSnapshot(label) { if (snapBusy) return null; snapBusy = true; try { const s = dataSnapshot(); const id = await persist.snapSave(label, s); lastSnap = { id, at: s.at, label }; return lastSnap; } finally { snapBusy = false; } }
+function maybeSnapshot() { if (!lastSnap || Date.now() - Date.parse(lastSnap.at) > SNAP_EVERY) takeSnapshot(lastSnap ? 'تلقائي' : 'أول نسخة').catch(e => console.error('snapshot', e.message)); }
+
+// ---------------- الأمان ----------------
+const pbkdf = (pw, salt) => new Promise((res, rej) => crypto.pbkdf2(String(pw), String(salt), 150000, 32, 'sha256', (e, b) => e ? rej(e) : res('p1:' + b.toString('hex'))));
+const safeEq = (a, b) => { a = Buffer.from(String(a)); b = Buffer.from(String(b)); return a.length === b.length && crypto.timingSafeEqual(a, b); };
+const COMMON = ['12345678', '123456789', '1234567890', 'password', 'password1', 'qwertyui', '11111111', '00000000', 'admin123', 'admin1234', 'abcd1234', '01234567', '87654321'];
+function pwProblem(pw, un) { pw = String(pw || ''); if (pw.length < 8) return 'كلمة السر 8 أحرف على الأقل'; if (/^\d+$/.test(pw)) return 'كلمة السر لا تكون أرقامًا فقط'; if (un && un.length >= 3 && pw.toLowerCase().includes(un.toLowerCase())) return 'كلمة السر لا تحتوي اسم الدخول'; if (COMMON.includes(pw.toLowerCase())) return 'كلمة سر شائعة وسهلة التخمين'; return null; }
+const b64 = s => Buffer.from(s).toString('base64url');
+function signToken(u) { const body = b64(JSON.stringify({ u: u.id, v: u.pwv || 1, e: Date.now() + 12 * 3600 * 1000 })); return body + '.' + crypto.createHmac('sha256', secret).update(body).digest('base64url'); }
+function auth(req) {
+  const tok = String(req.headers.authorization || '').replace(/^Bearer /, ''); const [body, sig] = tok.split('.'); if (!body || !sig) return null;
+  if (!safeEq(sig, crypto.createHmac('sha256', secret).update(body).digest('base64url'))) return null;
+  let p; try { p = JSON.parse(Buffer.from(body, 'base64url').toString()); } catch (e) { return null; }
+  if (!p || p.e < Date.now()) return null; const u = T.users.get(p.u); if (!u || !u.active || (u.pwv || 1) !== p.v) return null; return u;
+}
+const fails = new Map(), ipHits = new Map();
+setInterval(() => { const now = Date.now(); for (const [k, v] of fails) if (now - v.t > 3600000) fails.delete(k); for (const [k, v] of ipHits) if (now - v.t > 600000) ipHits.delete(k); }, 300000).unref();
+const ipOf = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const pubUser = u => { const c = Object.assign({}, u); delete c.salt; delete c.hash; return c; };
+const isMgr = u => u && u.role === 'manager';
+const may = (u, what) => isMgr(u) || (what === 'edit' ? u.can_edit !== false : what === 'delete' ? !!u.can_delete : what === 'reports' ? u.can_reports !== false : what === 'create');
+class E extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
+const need = (u, what) => { if (!may(u, what)) throw new E('غير مسموح لك بهذا الإجراء — اطلب من المدير', 403); };
+
+// ---------------- التحقق من البيانات ----------------
+const str = (v, max = 300) => String(v == null ? '' : v).trim().slice(0, max);
+const money = (v, label) => { const n = Number(v); if (!Number.isInteger(n) || n < 0 || n > 1e13) throw new E('المبلغ غير صحيح' + (label ? ' في «' + label + '»' : '')); return n; };
+const date = v => { v = str(v || today(), 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || isNaN(Date.parse(v))) throw new E('التاريخ غير صحيح'); return v; };
+function items(list) {
+  if (!Array.isArray(list)) throw new E('البنود غير صحيحة');
+  const out = []; for (const it of list) {
+    const desc = str(it.desc, 200); const price = it.price === '' || it.price == null ? 0 : money(it.price, desc || 'السعر');
+    let qty = it.qty === '' || it.qty == null ? 1 : Number(it.qty); if (!(qty > 0) || qty > 1e6) throw new E('الكمية غير صحيحة في «' + (desc || 'بند') + '»'); qty = Math.round(qty * 1000) / 1000;
+    if (!desc && !price) continue; if (!desc) throw new E('اكتب اسم البند (مثال: شد شاسيه)');
+    out.push({ desc, qty, price, total: Math.round(qty * price) });
+  }
+  if (!out.length) throw new E('أضف بندًا واحدًا على الأقل');
+  return out;
+}
+const live = r => r && !r.deleted;
+const custOf = id => { const c = T.customers.get(Number(id)); if (!live(c)) throw new E('العميل غير موجود'); return c; };
+const linkedPaid = (opId, exceptPay) => all('payments').filter(p => live(p) && p.op === opId && p.id !== exceptPay).reduce((a, p) => a + p.amount, 0);
+const stamp = (u, row, isNew) => { const t = nowIso(); if (isNew) { row.created_at = t; row.created_by = u.id; } row.updated_at = t; row.updated_by = u.id; return row; };
+const aud = (u, action, t, rid, desc, extra) => ({ t: 'audit', row: Object.assign({ id: nid('audit'), at: nowIso(), user: u ? u.id : null, uname: u ? u.name : 'النظام', action, t, rid, desc }, extra || {}) });
+const fm = p => (p / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+
+// ---------------- العمليات ----------------
+const H = {};
+H['POST /api/setup'] = async (u, b) => {
+  if (T.users.size) throw new E('النظام مُعدّ بالفعل');
+  const code = process.env.SETUP_CODE; if (code && !safeEq(str(b.code), code)) throw new E('كود التهيئة غير صحيح', 403);
+  const un = str(b.username, 40).toLowerCase(); if (!/^[a-z0-9_.\-]{3,40}$/.test(un)) throw new E('اسم الدخول بالإنجليزي 3 أحرف فأكثر');
+  const pr = pwProblem(b.password, un); if (pr) throw new E(pr); if (!str(b.name)) throw new E('اكتب اسمك');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const row = { id: nid('users'), name: str(b.name, 80), username: un, role: 'manager', salt, hash: await pbkdf(b.password, salt), active: true, pwv: 1, created_at: nowIso(), created_by: null };
+  if (str(b.company)) meta.settings.company = str(b.company, 100);
+  await commit([{ t: 'users', row }, aud(row, 'setup', 'users', row.id, 'تهيئة النظام وإنشاء حساب المدير')]);
+  return { token: signToken(row), me: pubUser(row) };
+};
+H['POST /api/login'] = async (u0, b, req) => {
+  const un = str(b.username, 40).toLowerCase(), ip = ipOf(req);
+  const ih = ipHits.get(ip) || { n: 0, t: Date.now() }; if (Date.now() - ih.t > 600000) { ih.n = 0; ih.t = Date.now(); } if (++ih.n > 40) throw new E('محاولات كثيرة، حاول بعد 10 دقائق', 429); ipHits.set(ip, ih);
+  const f = fails.get(un); if (f && f.n >= 5 && Date.now() - f.t < 15 * 60000) throw new E('الحساب مقفول 15 دقيقة بسبب محاولات خاطئة', 429);
+  const u = all('users').find(x => x.username === un);
+  const h = await pbkdf(b.password || '', u ? u.salt : 'x');
+  if (!u || !u.active || !safeEq(h, u.hash)) { fails.set(un, { n: (f && Date.now() - f.t < 15 * 60000 ? f.n : 0) + 1, t: Date.now() }); throw new E('اسم الدخول أو كلمة السر غير صحيحة', 401); }
+  fails.delete(un); const row = Object.assign({}, u, { last_login: nowIso() });
+  await commit([{ t: 'users', row }, aud(row, 'login', 'users', u.id, 'تسجيل دخول', { ip })]);
+  return { token: signToken(row), me: pubUser(row) };
+};
+H['GET /api/data'] = async u => {
+  const users = all('users').map(x => ({ id: x.id, name: x.name, role: x.role, active: x.active }));
+  return { ver: meta.ver, today: today(), settings: meta.settings, me: pubUser(u), users, customers: all('customers'), ops: all('ops'), payments: all('payments') };
+};
+H['GET /api/ver'] = async () => ({ ver: meta.ver });
+
+H['POST /api/customers'] = async (u, b) => {
+  need(u, 'create'); const name = str(b.name, 120); if (!name) throw new E('اكتب اسم العميل');
+  const row = stamp(u, { id: nid('customers'), name, phone: str(b.phone, 40), address: str(b.address, 200), notes: str(b.notes, 1000) }, true);
+  await commit([{ t: 'customers', row }, aud(u, 'create', 'customers', row.id, 'إضافة عميل: ' + name)]); return { id: row.id };
+};
+H['PUT /api/customers/:id'] = async (u, b, req, id) => {
+  need(u, 'edit'); const c = custOf(id); const name = str(b.name, 120); if (!name) throw new E('اكتب اسم العميل');
+  const row = stamp(u, Object.assign({}, c, { name, phone: str(b.phone, 40), address: str(b.address, 200), notes: str(b.notes, 1000) }));
+  await commit([{ t: 'customers', row }, aud(u, 'update', 'customers', c.id, 'تعديل بيانات العميل: ' + name, { before: { name: c.name, phone: c.phone, address: c.address }, after: { name, phone: row.phone, address: row.address } })]); return { id: c.id };
+};
+H['POST /api/customers/:id/delete'] = async (u, b, req, id) => {
+  need(u, 'delete'); const c = custOf(id);
+  if (all('ops').some(o => live(o) && o.customer === c.id) || all('payments').some(p => live(p) && p.customer === c.id)) throw new E('العميل له عمليات أو دفعات. احذفها أولًا، أو اترك العميل كما هو');
+  const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف');
+  const row = stamp(u, Object.assign({}, c, { deleted: true, del_reason: reason, del_by: u.id, del_at: nowIso() }));
+  await commit([{ t: 'customers', row }, aud(u, 'delete', 'customers', c.id, 'حذف العميل: ' + c.name, { reason })]); return { ok: true };
+};
+
+H['POST /api/ops'] = async (u, b) => {
+  need(u, 'create'); const c = custOf(b.customer); const its = items(b.items); const total = its.reduce((a, i) => a + i.total, 0);
+  const paid = b.paid === '' || b.paid == null ? 0 : money(b.paid, 'المدفوع'); if (paid > total) throw new E('المدفوع أكبر من إجمالي العملية');
+  const d = date(b.date); const op = stamp(u, { id: nid('ops'), no: nid('op_no'), customer: c.id, date: d, items: its, total, notes: str(b.notes, 1000) }, true);
+  const ch = [{ t: 'ops', row: op }, aud(u, 'create', 'ops', op.id, 'عملية رقم ' + op.no + ' للعميل ' + c.name + ' بقيمة ' + fm(total))];
+  if (paid > 0) { const p = stamp(u, { id: nid('payments'), no: nid('pay_no'), customer: c.id, op: op.id, date: d, amount: paid, notes: 'مدفوع مع العملية ' + op.no }, true); ch.push({ t: 'payments', row: p }, aud(u, 'create', 'payments', p.id, 'دفعة ' + fm(paid) + ' من ' + c.name + ' مع العملية ' + op.no)); }
+  await commit(ch); return { id: op.id, no: op.no };
+};
+H['PUT /api/ops/:id'] = async (u, b, req, id) => {
+  need(u, 'edit'); const o = T.ops.get(Number(id)); if (!live(o)) throw new E('العملية غير موجودة');
+  const its = items(b.items); const total = its.reduce((a, i) => a + i.total, 0); const lp = linkedPaid(o.id);
+  if (total < lp) throw new E('إجمالي العملية أقل من المدفوع عليها (' + fm(lp) + '). عدّل الدفعة أولًا');
+  const row = stamp(u, Object.assign({}, o, { date: date(b.date), items: its, total, notes: str(b.notes, 1000) }));
+  await commit([{ t: 'ops', row }, aud(u, 'update', 'ops', o.id, 'تعديل العملية ' + o.no + (o.total !== total ? ': الإجمالي من ' + fm(o.total) + ' إلى ' + fm(total) : ''), { reason: str(b.reason, 300), before: { date: o.date, total: o.total, items: o.items }, after: { date: row.date, total, items: its } })]); return { id: o.id };
+};
+H['POST /api/ops/:id/delete'] = async (u, b, req, id) => {
+  need(u, 'delete'); const o = T.ops.get(Number(id)); if (!live(o)) throw new E('العملية غير موجودة');
+  const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف (يظهر في سجل التعديلات)');
+  const ch = [{ t: 'ops', row: stamp(u, Object.assign({}, o, { deleted: true, del_reason: reason, del_by: u.id, del_at: nowIso() })) }];
+  const linked = all('payments').filter(p => live(p) && p.op === o.id);
+  for (const p of linked) ch.push({ t: 'payments', row: stamp(u, Object.assign({}, p, { op: null, notes: (p.notes ? p.notes + ' — ' : '') + 'كانت على العملية المحذوفة ' + o.no })) });
+  ch.push(aud(u, 'delete', 'ops', o.id, 'حذف العملية ' + o.no + ' بقيمة ' + fm(o.total) + (linked.length ? ' (دفعاتها بقت على الحساب العام)' : ''), { reason, before: { total: o.total, items: o.items } }));
+  await commit(ch); return { ok: true };
+};
+
+function payBody(u, b, self) {
+  const c = custOf(b.customer != null ? b.customer : self.customer); const amount = money(b.amount, 'المبلغ'); if (!amount) throw new E('اكتب المبلغ المدفوع');
+  let op = b.op ? Number(b.op) : null;
+  if (op) { const o = T.ops.get(op); if (!live(o) || o.customer !== c.id) throw new E('العملية غير صحيحة'); const rem = o.total - linkedPaid(op, self && self.id); if (amount > rem) throw new E('المبلغ أكبر من الباقي على العملية ' + o.no + ' (' + fm(rem) + '). اختار «على الحساب» لو دفع زيادة'); }
+  return { customer: c.id, op, amount, date: date(b.date), notes: str(b.notes, 500), method: b.method === 'transfer' ? 'transfer' : 'cash', cname: c.name };
+}
+H['POST /api/payments'] = async (u, b) => {
+  need(u, 'create'); const v = payBody(u, b, null); const cname = v.cname; delete v.cname;
+  const row = stamp(u, Object.assign({ id: nid('payments'), no: nid('pay_no') }, v), true);
+  await commit([{ t: 'payments', row }, aud(u, 'create', 'payments', row.id, 'دفعة ' + fm(row.amount) + ' من ' + cname)]); return { id: row.id, no: row.no };
+};
+H['PUT /api/payments/:id'] = async (u, b, req, id) => {
+  need(u, 'edit'); const p = T.payments.get(Number(id)); if (!live(p)) throw new E('الدفعة غير موجودة');
+  const v = payBody(u, Object.assign({}, b, { customer: p.customer }), p); delete v.cname;
+  const row = stamp(u, Object.assign({}, p, v));
+  await commit([{ t: 'payments', row }, aud(u, 'update', 'payments', p.id, 'تعديل الدفعة ' + p.no + (p.amount !== row.amount ? ': من ' + fm(p.amount) + ' إلى ' + fm(row.amount) : ''), { reason: str(b.reason, 300), before: { amount: p.amount, date: p.date, op: p.op }, after: { amount: row.amount, date: row.date, op: row.op } })]); return { id: p.id };
+};
+H['POST /api/payments/:id/delete'] = async (u, b, req, id) => {
+  need(u, 'delete'); const p = T.payments.get(Number(id)); if (!live(p)) throw new E('الدفعة غير موجودة');
+  const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف (يظهر في سجل التعديلات)');
+  await commit([{ t: 'payments', row: stamp(u, Object.assign({}, p, { deleted: true, del_reason: reason, del_by: u.id, del_at: nowIso() })) }, aud(u, 'delete', 'payments', p.id, 'حذف الدفعة ' + p.no + ' بقيمة ' + fm(p.amount), { reason, before: { amount: p.amount, date: p.date } })]); return { ok: true };
+};
+
+// ---- المستخدمون والإعدادات (المدير فقط) ----
+const mgr = u => { if (!isMgr(u)) throw new E('هذه الصفحة للمدير فقط', 403); };
+H['GET /api/users'] = async u => { mgr(u); return { users: all('users').map(pubUser) }; };
+H['POST /api/users'] = async (u, b) => {
+  mgr(u); const un = str(b.username, 40).toLowerCase(); if (!/^[a-z0-9_.\-]{3,40}$/.test(un)) throw new E('اسم الدخول بالإنجليزي 3 أحرف فأكثر (حروف وأرقام)');
+  if (all('users').some(x => x.username === un)) throw new E('اسم الدخول مستخدم من قبل'); if (!str(b.name)) throw new E('اكتب اسم الشخص');
+  const pr = pwProblem(b.password, un); if (pr) throw new E(pr); const salt = crypto.randomBytes(16).toString('hex');
+  const row = stamp(u, { id: nid('users'), name: str(b.name, 80), username: un, role: b.role === 'manager' ? 'manager' : 'accountant', salt, hash: await pbkdf(b.password, salt), active: true, can_edit: b.can_edit !== false, can_delete: !!b.can_delete, can_reports: b.can_reports !== false, pwv: 1 }, true);
+  await commit([{ t: 'users', row }, aud(u, 'create', 'users', row.id, 'إضافة مستخدم: ' + row.name + ' (' + (row.role === 'manager' ? 'مدير' : 'محاسب') + ')')]); return { id: row.id };
+};
+H['PUT /api/users/:id'] = async (u, b, req, id) => {
+  mgr(u); const x = T.users.get(Number(id)); if (!x) throw new E('المستخدم غير موجود');
+  const row = Object.assign({}, x, { name: str(b.name, 80) || x.name, role: b.role === 'manager' ? 'manager' : 'accountant', active: b.active !== false, can_edit: b.can_edit !== false, can_delete: !!b.can_delete, can_reports: b.can_reports !== false });
+  if (x.id === u.id && (row.role !== 'manager' || !row.active)) throw new E('لا يمكنك إلغاء صلاحية المدير أو إيقاف حسابك أنت');
+  if (b.password) { const pr = pwProblem(b.password, x.username); if (pr) throw new E(pr); row.salt = crypto.randomBytes(16).toString('hex'); row.hash = await pbkdf(b.password, row.salt); row.pwv = (x.pwv || 1) + 1; }
+  if (!row.active) row.pwv = (row.pwv || 1) + 1;
+  stamp(u, row); await commit([{ t: 'users', row }, aud(u, 'update', 'users', x.id, 'تعديل المستخدم ' + row.name + (b.password ? ' (تغيير كلمة السر)' : '') + (!row.active ? ' (إيقاف)' : ''))]); return { id: x.id };
+};
+H['POST /api/me/password'] = async (u, b) => {
+  if (!safeEq(await pbkdf(b.old || '', u.salt), u.hash)) throw new E('كلمة السر الحالية غير صحيحة', 403);
+  const pr = pwProblem(b.password, u.username); if (pr) throw new E(pr);
+  const row = Object.assign({}, u); row.salt = crypto.randomBytes(16).toString('hex'); row.hash = await pbkdf(b.password, row.salt); row.pwv = (u.pwv || 1) + 1;
+  await commit([{ t: 'users', row }, aud(u, 'update', 'users', u.id, 'تغيير كلمة السر')]); return { token: signToken(row) };
+};
+H['PUT /api/settings'] = async (u, b) => { mgr(u); meta.settings = { company: str(b.company, 100) || 'الورشة', phone: str(b.phone, 60), address: str(b.address, 200) }; await commit([aud(u, 'update', 'settings', null, 'تعديل بيانات الورشة')]); return { ok: true }; };
+H['GET /api/audit'] = async u => { mgr(u); return { rows: all('audit').slice(-3000).reverse() }; };
+H['GET /api/backups'] = async u => { mgr(u); return { list: await persist.snapList(), last: lastSnap, keep: SNAP_KEEP }; };
+H['POST /api/backups/take'] = async u => { mgr(u); const s = await takeSnapshot('يدوي'); if (!s) throw new E('في نسخة بتتعمل دلوقتي، جرّب بعد ثواني'); return s; };
+H['GET /api/backups/:id'] = async (u, b, req, id) => { mgr(u); const s = await persist.snapGet(id); if (!s) throw new E('النسخة غير موجودة', 404); return s; };
+H['GET /api/backup'] = async u => { mgr(u); return dataSnapshot(); };
+H['POST /api/restore'] = async (u, b) => {
+  mgr(u); const d = b && b.data; if (!d || d.app !== 'workshop-ledger' || !d.rows) throw new E('الملف ليس نسخة احتياطية من هذا النظام');
+  const pick = ['customers', 'ops', 'payments']; for (const t of pick) if (!Array.isArray(d.rows[t]) || d.rows[t].some(r => !r || !Number.isInteger(r.id))) throw new E('ملف النسخة تالف');
+  await takeSnapshot('قبل الاستعادة');
+  await persist.replaceRows(pick, d.rows);
+  for (const t of pick) { T[t].clear(); for (const r of d.rows[t]) T[t].set(r.id, r); meta.seq[t] = Math.max(meta.seq[t] || 0, ...d.rows[t].map(r => r.id), 0); }
+  meta.seq.op_no = Math.max(meta.seq.op_no || 0, ...d.rows.ops.map(r => r.no || 0), 0); meta.seq.pay_no = Math.max(meta.seq.pay_no || 0, ...d.rows.payments.map(r => r.no || 0), 0);
+  await commit([aud(u, 'restore', 'backup', null, 'استعادة نسخة احتياطية بتاريخ ' + d.at + ' (' + d.rows.customers.length + ' عميل)')]); return { ok: true };
+};
+
+// ---------------- HTTP ----------------
+function headers(req, type) {
+  const h = { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
+  if (req.headers['x-forwarded-proto'] === 'https') h['Strict-Transport-Security'] = 'max-age=31536000';
+  return h;
+}
+function send(req, res, status, body) {
+  const h = headers(req, 'application/json; charset=utf-8'); h['Cache-Control'] = 'no-store'; let buf = Buffer.from(JSON.stringify(body));
+  if (buf.length > 2048 && /gzip/.test(req.headers['accept-encoding'] || '')) { buf = zlib.gzipSync(buf); h['Content-Encoding'] = 'gzip'; }
+  res.writeHead(status, h); res.end(buf);
+}
+const readBody = (req, max) => new Promise((ok, no) => { const ch = []; let n = 0; req.on('data', c => { n += c.length; if (n > max) { no(new E('الطلب كبير جدًا', 413)); req.destroy(); } else ch.push(c); }); req.on('end', () => { try { ok(ch.length ? JSON.parse(Buffer.concat(ch).toString('utf8')) : {}); } catch (e) { no(new E('بيانات غير صحيحة')); } }); req.on('error', no); });
+const OPEN = new Set(['POST /api/setup', 'POST /api/login']);
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x'); const p = url.pathname;
+  try {
+    if (p === '/api/ping') return send(req, res, 200, { ok: booted, error: bootErr, setup: T.users.size > 0, company: meta.settings.company, needCode: !!process.env.SETUP_CODE });
+    if (p.startsWith('/api/')) {
+      if (!booted) return send(req, res, 503, { error: 'السيرفر بيبدأ، حاول بعد ثواني' });
+      let key = req.method + ' ' + p, id = null; if (!H[key]) { const m = p.match(/^(\/api\/[a-z]+)\/(\d+)(\/[a-z]+)?$/); if (m) { key = req.method + ' ' + m[1] + '/:id' + (m[3] || ''); id = Number(m[2]); } }
+      const fn = H[key]; if (!fn) return send(req, res, 404, { error: 'غير موجود' });
+      if (req.method !== 'GET' && req.headers['content-type'] && !/application\/json/.test(req.headers['content-type'])) return send(req, res, 415, { error: 'نوع غير مدعوم' });
+      const user = OPEN.has(key) ? null : auth(req); if (!OPEN.has(key) && !user) return send(req, res, 401, { error: 'انتهت الجلسة، سجّل الدخول من جديد' });
+      const body = req.method === 'GET' ? {} : await readBody(req, key === 'POST /api/restore' ? 40e6 : 2e6);
+      const out = req.method === 'GET' ? await fn(user, body, req, id) : await lock(() => fn(user && T.users.get(user.id), body, req, id));
+      return send(req, res, 200, out);
+    }
+    const f = STATIC[p]; if (!f || req.method !== 'GET') { res.writeHead(404, headers(req, 'text/plain; charset=utf-8')); return res.end('غير موجود'); }
+    const file = path.join(PUB, f); const h = headers(req, MIME[path.extname(f)]); h['Cache-Control'] = 'no-cache';
+    let buf = fs.readFileSync(file); if (/gzip/.test(req.headers['accept-encoding'] || '') && buf.length > 1024) { buf = zlib.gzipSync(buf); h['Content-Encoding'] = 'gzip'; }
+    res.writeHead(200, h); res.end(buf);
+  } catch (e) {
+    const st = e.status || 500; if (st === 500) console.error(e);
+    send(req, res, st, { error: st === 500 ? 'حصل خطأ في السيرفر، والبيانات لم تتغير. حاول مرة أخرى' : e.message });
+  }
+});
+boot().catch(e => { bootErr = String(e.message || e); console.error('فشل التشغيل:', e); setTimeout(() => process.exit(1), 2000); });
+server.listen(PORT, () => console.log('يعمل على المنفذ ' + PORT));
+module.exports = { server };

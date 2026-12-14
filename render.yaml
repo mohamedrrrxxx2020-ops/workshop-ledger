@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: workshop-ledger
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: echo "no build"
+    startCommand: node server.js
+    healthCheckPath: /api/ping
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SETUP_CODE
+        generateValue: true
