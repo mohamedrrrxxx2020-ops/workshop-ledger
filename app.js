@@ -227,7 +227,7 @@ function chart6() {
   const now = today(); const ms = []; let y = +now.slice(0, 4), mo = +now.slice(5, 7); for (let i = 0; i < 6; i++) { ms.unshift(y + '-' + String(mo).padStart(2, '0')); mo--; if (!mo) { mo = 12; y--; } }
   const w = new Map(ms.map(m => [m, 0])), p = new Map(ms.map(m => [m, 0]));
   for (const s of S.values()) { for (const o of s.ops) { const k = o.date.slice(0, 7); if (w.has(k)) w.set(k, w.get(k) + o.total); } for (const x of s.pays) { const k = x.date.slice(0, 7); if (p.has(k)) p.set(k, p.get(k) + x.amount); } }
-  const mx = Math.max(1, ...w.values(), ...p.values()); const W = 900, Hh = 200, bw = 34;
+  const mx = Math.max(1, ...w.values(), ...p.values()); const sm = innerWidth < 600; const W = sm ? 420 : 900, Hh = sm ? 220 : 200, bw = sm ? 22 : 34;
   let svg = `<svg viewBox="0 0 ${W} ${Hh + 40}" role="img" aria-label="الشغل والتحصيل آخر 6 شهور">`;
   for (let g = 0; g <= 4; g++) { const yy = 10 + (Hh - 10) * g / 4; svg += `<line x1="0" x2="${W}" y1="${yy}" y2="${yy}" stroke="#e5e9f2"/>`; }
   ms.forEach((m, i) => { const cx = W - (i + .5) * (W / 6); const a = w.get(m), b = p.get(m); const ha = (Hh - 10) * a / mx, hb = (Hh - 10) * b / mx;
@@ -262,7 +262,7 @@ function pageCustomers(qs) {
     if (!rows.length) { box.appendChild(h('div', { class: 'empty' }, CUST.size ? 'مفيش نتائج' : 'لسه مفيش عملاء. اضغط «عميل جديد»')); return; }
     const sum = rows.reduce((a, c) => a + Math.max(S.get(c.id).bal, 0), 0);
     box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'العميل'), h('th', { class: 'hide-m' }, 'الهاتف'), h('th', { class: 'n hide-m' }, 'إجمالي الشغل'), h('th', { class: 'n hide-m' }, 'المدفوع'), h('th', { class: 'n' }, 'الباقي'), h('th', { class: 'hide-m' }, 'آخر تعامل'))),
-      h('tbody', {}, rows.map(c => { const s = S.get(c.id); return h('tr', { class: 'click', onclick: () => go('#/c/' + c.id) }, h('td', {}, h('b', {}, c.name), h('div', { class: 'small mut num', style: { display: 'block' } }, c.phone || '')), h('td', { class: 'hide-m' }, h('span', { class: 'num' }, c.phone || '—')), h('td', { class: 'n hide-m' }, M(s.work)), h('td', { class: 'n hide-m' }, M(s.paid, 'c-ok')), h('td', { class: 'n' }, balBadge(s.bal)), h('td', { class: 'hide-m small' }, dshow(s.last))); })),
+      h('tbody', {}, rows.map(c => { const s = S.get(c.id); return h('tr', { class: 'click', onclick: () => go('#/c/' + c.id) }, h('td', {}, h('b', {}, c.name), h('div', { class: 'small mut num', style: { display: 'block' } }, c.phone || '')), h('td', { class: 'hide-m cphone' }, h('span', { class: 'num' }, c.phone || '—')), h('td', { class: 'n hide-m' }, M(s.work)), h('td', { class: 'n hide-m' }, M(s.paid, 'c-ok')), h('td', { class: 'n' }, balBadge(s.bal)), h('td', { class: 'hide-m small' }, dshow(s.last))); })),
       h('tfoot', {}, h('tr', {}, h('td', {}, rows.length + ' عميل'), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td', { class: 'hide-m' }), h('td', { class: 'n' }, M(sum)), h('td', { class: 'hide-m' }))))));
   };
   const s = h('input', { type: 'search', value: custQ, placeholder: 'بحث بالاسم أو الهاتف…', oninput: e => { custQ = e.target.value; draw(); } });
@@ -302,7 +302,7 @@ function pageCustomer(id) {
     if (cTab === 'st') {
       const f = inp({ type: 'date', value: from, onchange: e => { from = e.target.value; drawSt(); } }), t = inp({ type: 'date', value: to, onchange: e => { to = e.target.value; drawSt(); } }); const box = h('div');
       const drawSt = () => { box.innerHTML = ''; const r = stRep(); box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, r.cols.map(x => h('th', { class: x.n ? 'n' : '' }, x.h)))), h('tbody', {}, r.rows.length ? r.rows.map(row => h('tr', {}, row.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, r.cols[i].n && v !== '' ? M(v, i === 4 && v > 0 ? 'c-bad' : '') : v)))) : h('tr', {}, h('td', { colspan: 5, class: 'empty' }, 'مفيش حركة في الفترة دي'))), h('tfoot', {}, h('tr', {}, r.foot.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, typeof v === 'number' ? M(v) : v))))))); };
-      tabsBox.appendChild(h('div', { class: 'row', style: { marginBottom: '12px' } }, fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), repBtns(stRep))); tabsBox.appendChild(box); drawSt();
+      tabsBox.appendChild(h('div', { class: 'row filters', style: { marginBottom: '12px', alignItems: 'flex-end' } }, fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), repBtns(stRep))); tabsBox.appendChild(box); drawSt();
     }
   };
   drawTab();
@@ -325,7 +325,7 @@ function pageOps(kind) {
   const f = inp({ type: 'date', value: from, onchange: e => { from = rep.from = e.target.value; draw(); } }), t = inp({ type: 'date', value: to, onchange: e => { to = rep.to = e.target.value; draw(); } });
   draw();
   return [h('div', { class: 'top' }, h('h1', {}, isPay ? 'المدفوعات' : 'العمليات'), isPay ? h('button', { class: 'btn ok big', onclick: () => payDlg() }, ic('pay'), 'تسجيل دفعة') : h('button', { class: 'btn pri big', onclick: () => opDlg() }, ic('plus'), 'تسجيل عملية')),
-    h('div', { class: 'row', style: { marginBottom: '12px', alignItems: 'flex-end' } }, h('div', { class: 'search', style: { maxWidth: '360px' } }, ic('search'), h('input', { type: 'search', placeholder: 'بحث…', oninput: e => { q = e.target.value; draw(); } })), fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), can('reports') ? repBtns(mk) : null), box];
+    h('div', { class: 'row filters', style: { marginBottom: '12px', alignItems: 'flex-end' } }, h('div', { class: 'search', style: { maxWidth: '360px' } }, ic('search'), h('input', { type: 'search', placeholder: 'بحث…', oninput: e => { q = e.target.value; draw(); } })), fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), can('reports') ? repBtns(mk) : null), box];
 }
 function pageReports() {
   if (!can('reports')) return [h('div', { class: 'empty' }, 'التقارير مش متاحة لحسابك')];
@@ -344,7 +344,7 @@ function pageReports() {
     box.appendChild(h('div', { class: 'row', style: { marginBottom: '10px' } }, h('span', { class: 'mut' }, r.sub), h('div', { class: 'sp' }), repBtns(() => MK[rep.tab]())));
     box.appendChild(h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, r.cols.map(c => h('th', { class: c.n ? 'n' : '' }, c.h)))), h('tbody', {}, r.rows.length ? r.rows.map(row => h('tr', {}, row.map((v, i) => h('td', { class: (r.cols[i].n ? 'n' : '') + (r.cols[i].h === 'البنود' ? ' small' : '') }, r.cols[i].n ? M(v, r.cols[i].h.includes('باقي') || r.cols[i].h === 'المتبقي' ? (v > 0 ? 'c-bad' : '') : '') : v)))) : h('tr', {}, h('td', { colspan: r.cols.length, class: 'empty' }, 'مفيش بيانات في الفترة دي'))), h('tfoot', {}, h('tr', {}, tot.map((v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, typeof v === 'number' && r.cols[i].n ? M(v) : v))))))); };
   draw();
-  return [h('div', { class: 'top' }, h('h1', {}, 'التقارير')), h('div', { class: 'card' }, h('div', { class: 'row', style: { alignItems: 'flex-end', marginBottom: '12px' } }, fld('فترة سريعة', presets), fld('من تاريخ', f), fld('إلى تاريخ', tt), only), tabs, box)];
+  return [h('div', { class: 'top' }, h('h1', {}, 'التقارير')), h('div', { class: 'card' }, h('div', { class: 'row filters', style: { alignItems: 'flex-end', marginBottom: '12px' } }, fld('فترة سريعة', presets), fld('من تاريخ', f), fld('إلى تاريخ', tt), only), tabs, box)];
 }
 // ---- المستخدمون ----
 function userDlg(u) {
@@ -423,6 +423,10 @@ async function installApp() {
   modal({ title: 'تثبيت الدفتر على الآيفون', body: h('ol', { style: { lineHeight: 2, margin: 0, paddingRight: '20px' } }, h('li', {}, 'افتح الدفتر من متصفح Safari.'), h('li', {}, 'دوس على زرار المشاركة (المربع اللي طالع منه سهم) تحت.'), h('li', {}, 'اختار «إضافة إلى الشاشة الرئيسية» ثم «إضافة».'), h('li', {}, 'هتلاقي أيقونة «دفتر الورشة» على الشاشة زي أي تطبيق.')) });
 }
 const installBtn = cls => canInstall() ? h('button', { class: 'btn ' + (cls || 'pri'), onclick: installApp }, '📲 ثبّت التطبيق على الموبايل') : null;
+
+// الجداول على الموبايل بتتعرض كروت: كل خانة بتاخد اسم عمودها
+function labelTables(root) { root.querySelectorAll('.tw table').forEach(t => { const hs = [...t.querySelectorAll('thead th')].map(th => th.textContent.trim()); if (!hs.length) { t.classList.add('nohead'); return; } t.querySelectorAll('tbody tr, tfoot tr').forEach(tr => { let i = 0; [...tr.children].forEach(td => { const span = Number(td.getAttribute('colspan') || 1); if (!td.hasAttribute('data-label')) td.setAttribute('data-label', span > 1 ? '' : (hs[i] || '')); i += span; }); }); }); }
+new MutationObserver(() => labelTables(document)).observe(document.getElementById('app'), { childList: true, subtree: true });
 // ================= التوجيه والإطار =================
 const go = hash => { if (location.hash === hash) render(); else location.hash = hash; };
 function route() { const raw = (location.hash || '#/').slice(1); const [p, qs] = raw.split('?'); const q = Object.fromEntries(new URLSearchParams(qs || '')); const parts = p.split('/').filter(Boolean); return { name: parts[0] || 'home', id: parts[1] ? Number(parts[1]) : null, q }; }
