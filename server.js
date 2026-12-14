@@ -207,14 +207,14 @@ H['POST /api/customers/:id/delete'] = async (u, b, req, id) => {
 };
 
 H['POST /api/ops'] = async (u, b) => {
-  need(u, 'create'); const c = custOf(b.customer); const its = items(b.items, date(b.date)); const total = its.reduce((a, i) => a + i.total, 0);
+  need(u, 'create'); let newCust = null; if (!b.customer && str(b.new_customer, 120)) newCust = stamp(u, { id: nid('customers'), name: str(b.new_customer, 120), phone: '', address: '', notes: '' }, true); const c = newCust || custOf(b.customer); const its = items(b.items, date(b.date)); const total = its.reduce((a, i) => a + i.total, 0);
   const paid = b.paid === '' || b.paid == null ? 0 : money(b.paid, 'المدفوع'); if (paid > total) throw new E('المدفوع أكبر من إجمالي العملية');
   const d = date(b.date); const acct = acctOf(b.acct), dir = opDir(b.dir);
   const op = stamp(u, { id: nid('ops'), no: nid('op_no'), customer: c.id, acct, dir, date: d, items: its, total, notes: str(b.notes, 1000) }, true);
   const tag = (acct ? ' [' + acctName(acct) + ']' : '') + (dir === 'in' ? ' (أنا أخدت منه)' : '');
-  const ch = [{ t: 'ops', row: op }, aud(u, 'create', 'ops', op.id, 'عملية رقم ' + op.no + tag + ' للعميل ' + c.name + ' بقيمة ' + fm(total))];
+  const ch = (newCust ? [{ t: 'customers', row: newCust }, aud(u, 'create', 'customers', newCust.id, 'إضافة عميل: ' + newCust.name)] : []).concat([{ t: 'ops', row: op }, aud(u, 'create', 'ops', op.id, 'عملية رقم ' + op.no + tag + ' للعميل ' + c.name + ' بقيمة ' + fm(total))]);
   if (paid > 0) { const pd = dir === 'in' ? 'out' : 'in'; const p = stamp(u, { id: nid('payments'), no: nid('pay_no'), customer: c.id, acct, dir: pd, op: op.id, date: d, amount: paid, notes: 'مدفوع مع العملية ' + op.no }, true); ch.push({ t: 'payments', row: p }, aud(u, 'create', 'payments', p.id, (pd === 'out' ? 'دفعة ' + fm(paid) + ' مني لـ ' : 'دفعة ' + fm(paid) + ' من ') + c.name + ' مع العملية ' + op.no + tag)); }
-  await commit(ch); return { id: op.id, no: op.no };
+  await commit(ch); return { id: op.id, no: op.no, customer: c.id };
 };
 H['PUT /api/ops/:id'] = async (u, b, req, id) => {
   need(u, 'edit'); const o = T.ops.get(Number(id)); if (!live(o)) throw new E('العملية غير موجودة');
