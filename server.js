@@ -4,8 +4,8 @@
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto'), zlib = require('zlib');
 const PORT = Number(process.env.PORT || 8080);
 const PUB = fs.existsSync(path.join(__dirname, 'public', 'index.html')) ? path.join(__dirname, 'public') : __dirname;   // يعمل سواء الملفات في public/ أو بجوار السيرفر
-const STATIC = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest' };
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+const STATIC = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest', '/sw.js': 'sw.js', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png', '/icon-maskable-512.png': 'icon-maskable-512.png', '/apple-touch-icon.png': 'apple-touch-icon.png' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 const TABLES = ['users', 'customers', 'ops', 'payments', 'audit'];
 const SNAP_KEEP = 30, SNAP_EVERY = 24 * 3600 * 1000;
 
@@ -345,7 +345,7 @@ const server = http.createServer(async (req, res) => {
     }
     const f = STATIC[p]; if (!f || req.method !== 'GET') { res.writeHead(404, headers(req, 'text/plain; charset=utf-8')); return res.end('غير موجود'); }
     const file = path.join(PUB, f); const h = headers(req, MIME[path.extname(f)]); h['Cache-Control'] = 'no-cache';
-    let buf = fs.readFileSync(file); if (/gzip/.test(req.headers['accept-encoding'] || '') && buf.length > 1024) { buf = zlib.gzipSync(buf); h['Content-Encoding'] = 'gzip'; }
+    let buf = fs.readFileSync(file); if (f.endsWith('.png')) h['Cache-Control'] = 'public, max-age=604800'; if (!f.endsWith('.png') && /gzip/.test(req.headers['accept-encoding'] || '') && buf.length > 1024) { buf = zlib.gzipSync(buf); h['Content-Encoding'] = 'gzip'; }
     res.writeHead(200, h); res.end(buf);
   } catch (e) {
     const st = e.status || 500; if (st === 500) console.error(e);

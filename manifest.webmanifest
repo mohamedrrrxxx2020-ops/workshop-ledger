@@ -1,1 +1,24 @@
-{"name":"دفتر حسابات الورشة","short_name":"دفتر الورشة","start_url":"/","display":"standalone","dir":"rtl","lang":"ar","background_color":"#f4f6fb","theme_color":"#4f46e5","icons":[{"src":"icon.svg","sizes":"any","type":"image/svg+xml"}]}
+{
+  "id": "/",
+  "name": "دفتر حسابات الورشة",
+  "short_name": "دفتر الورشة",
+  "description": "العملاء والشغل والدفعات والباقي",
+  "start_url": "/?app=1",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#f3f5fb",
+  "theme_color": "#4f46e5",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "تسجيل عملية", "url": "/?app=1#/new-op", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
+    { "name": "تسجيل دفعة", "url": "/?app=1#/new-pay", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] }
+  ]
+}
