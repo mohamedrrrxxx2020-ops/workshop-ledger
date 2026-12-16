@@ -900,70 +900,104 @@ function findAmount(tokens) {
   }
   return null;
 }
-const FILL = new Set('انا ده دي دا ال علي علشان عشان في على علي من مني منه ليه له لي ليا الي اللي ب و ف يا يعني سجل سجلي سجلّ اكتب حساب عند عن مع جنيه جنية جنيها جنيهات الجنيه بس كده كدا بتاع بتاعه'.split(' '));
-function matchName(text, pool) {
-  const tk = nrm(text).split(' ').map(x => x.replace(/^ال/, '')); const out = [];
-  for (const it of pool) { const nt = nrm(it.name).split(' ').map(x => x.replace(/^ال/, '')).filter(x => x.length > 1); if (!nt.length) continue; let sc = 0; for (const n of nt) if (tk.some(t => t === n)) sc += 1; if (sc) out.push(Object.assign({ sc: sc / nt.length + sc }, it)); }
+const FILL = new Set('انا ده دي دا ال علشان عشان في على من مني منه ليه له لي ليا الي اللي ب و ف يا يعني سجل سجلي اكتب حساب عند عن مع جنيه جنية جنيها جنيهات الجنيه بس كده كدا بتاع بتاعه عميل العميل الاستاذ استاذ اسطي معلم المعلم حاج الحاج'.split(' '));
+const lev = (a, b) => { const d = []; for (let i = 0; i <= a.length; i++) { d[i] = [i]; for (let j = 1; j <= b.length; j++) d[i][j] = i ? 0 : j; } for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return d[a.length][b.length]; };
+const strip = x => x.replace(/^ال/, '');
+// درجة تطابق كلمة منطوقة مع كلمة من الاسم: 1 مطابقة، .8 أول الكلمة، .6 غلطة حرف
+const tokSc = (t, n) => t === n ? 1 : (n.length >= 3 && t.length >= 3 && (n.startsWith(t) || t.startsWith(n))) ? .8 : (Math.min(n.length, t.length) >= 3 && Math.max(n.length, t.length) >= 4 && t[0] === n[0] && lev(t, n) <= 1) ? .6 : 0;
+function matchName(tokens, pool) {
+  const tk = tokens.map(strip); const out = [];
+  for (const it of pool) { const nt = nrm(it.name).split(' ').map(strip).filter(x => x.length > 1); if (!nt.length) continue; let sc = 0, hit = 0; const used = new Set(); for (const n of nt) { let best = 0, bi = -1; tk.forEach((t, i) => { if (used.has(i)) return; const s = tokSc(t, n); if (s > best) { best = s; bi = i; } }); if (best) { sc += best; hit++; used.add(bi); } } if (hit) out.push(Object.assign({ sc: sc + (hit === nt.length ? .5 : 0), used: [...used] }, it)); }
   return out.sort((a, b) => b.sc - a.sc);
 }
+// كل الأرقام في الكلام: { v, from, to, priced }  (priced = قبله «ب» أو «بسعر»)
+function findAmounts(tokens) {
+  const out = []; let i = 0;
+  while (i < tokens.length) { const s = tokens.slice(i), r = findAmount(s); if (!r) break; const from = i + r.from, to = i + r.to; const prev = tokens[from - 1], raw = tokens[from]; out.push({ v: r.v, from, to, priced: prev === 'ب' || prev === 'بسعر' || prev === 'سعر' || prev === 'سعره' || (raw && raw.length > 2 && raw[0] === 'ب' && raw !== 'بنزين' && !(raw in NUMW) && !(raw in HUND) && !/^\d/.test(raw)) }); i = to; }
+  return out;
+}
+const VERB = new Set('خد اخد خدت اخدت سحب سحبت استلم استلمت دفع دفعت دفعلي دفعتله سدد سددلي حول حوللي رجع رجعت رجعلي رد ردلي سلم حاسب حاسبت صرف صرفت اشتري اشتريت جاب جابلي شال اتاني اداني ادالي ادتله اديته انا هو سجل'.split(' '));
 function voiceParse(text) {
-  const raw = String(text || ''), n = nrm(raw), tokens = n.split(' ').filter(Boolean); const res = { text: raw, kind: null, amount: null, date: today(), cands: [], note: '', ambiguous: false };
-  const am = findAmount(tokens); if (am) res.amount = Math.round(am.v * 100);
-  const has = (...ws) => tokens.some(t => ws.includes(t));
-  const iTook = has('خدت', 'اخدت', 'سحبت', 'استلمت'), heTook = has('خد', 'اخد', 'سحب', 'استلم'), iPaid = has('دفعتله', 'دفعتلو', 'ادتله', 'ادّيته', 'سلمتله', 'حولتله'), paid = has('دفع', 'دفعلي', 'سدد', 'سددلي', 'حول', 'حوللي', 'جاب', 'دفعت', 'صرف', 'صرفت', 'حاسب', 'حاسبت', 'اشتري', 'اشتريت'), ret = has('رجع', 'رجعت', 'رجعلي', 'رد', 'ردلي', 'رجّع', 'سلم', 'سلّم', 'ردّ');
+  const raw = String(text || ''), n = nrm(raw); let tokens = n.split(' ').filter(Boolean); const res = { text: raw, kind: null, amount: null, qty: 1, date: today(), cands: [], note: '', ambiguous: false, confident: false };
+  // «على» حرف جر مش اسم علي: لو بعدها اسم تاني
+  const poolAll = PARTNERS().filter(p => p.active !== false).map(p => ({ type: 'p', id: p.id, name: p.name })).concat(D.customers.filter(c => !c.deleted).map(c => ({ type: 'c', id: c.id, name: c.name })));
+  const nameTok = new Set(); for (const it of poolAll) nrm(it.name).split(' ').forEach(x => { if (x !== 'علي') nameTok.add(strip(x)); });
+  const mtokens = tokens.map((t, i) => t === 'علي' && tokens[i + 1] && (nameTok.has(strip(tokens[i + 1])) || /^(حساب|العميل|عميل)$/.test(tokens[i + 1])) ? '_' : t);
+  const ams = findAmounts(tokens); let am = null, qty = 1;
+  if (ams.length >= 2 && ams[1].priced && !ams[0].priced) { qty = ams[0].v; am = { v: ams[1].v * qty, idx: [0, 1] }; }
+  else if (ams.length) { const pr = ams.find(a => a.priced); const pick = pr || ams.reduce((b, a) => a.v > b.v ? a : b, ams[0]); am = { v: pick.v, idx: [ams.indexOf(pick)] }; }
+  if (am) { res.amount = Math.round(am.v * 100); res.qty = qty; res.unit = ams[am.idx[am.idx.length - 1]].v; }
+  const has = (...ws) => tokens.some(t => ws.includes(t)), hasS = re => re.test(n);
+  const iTook = has('خدت', 'اخدت', 'سحبت', 'استلمت', 'اشتريت', 'جبت', 'شلت'), iPaid = has('دفعتله', 'دفعتلو', 'ادتله', 'اديتله', 'سلمتله', 'حولتله', 'ادّيته') || hasS(/\b(دفعت|سلمت|حولت|اديت|ادّيت) (له|لو|ليه)\b/);
+  const heTook = has('خد', 'اخد', 'سحب', 'استلم', 'شال', 'جاب', 'جابلي', 'اشتري'), gaveMe = has('دفع', 'دفعلي', 'سدد', 'سددلي', 'حول', 'حوللي', 'اداني', 'ادالي', 'ادّاني', 'ورد', 'حط');
+  const spendV = has('دفع', 'صرف', 'صرفت', 'حاسب', 'حاسبت', 'دفعت', 'اشتري', 'اشتريت', 'جاب', 'جبت'), ret = has('رجع', 'رجعت', 'رجعلي', 'رد', 'ردلي', 'رجّع', 'سلم', 'سلّم');
   const when = n.includes('اول امبارح') || n.includes('اول امس') ? -2 : n.includes('امبارح') || n.includes('امس') ? -1 : 0; if (when) res.date = addDays(today(), when);
   const dm = n.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/); if (dm) { const iso = dmyToIso(dm[1] + '/' + dm[2] + '/' + dm[3]); if (iso) res.date = iso; }
-  // مين؟
-  const pool = PARTNERS().filter(p => p.active !== false).map(p => ({ type: 'p', id: p.id, name: p.name })).concat(D.customers.filter(c => !c.deleted).map(c => ({ type: 'c', id: c.id, name: c.name })));
-  let cands = matchName(n, pool); if (cands.length) { const top = cands[0].sc; const best = cands.filter(c => c.sc === top); res.ambiguous = best.length > 1; res.cands = cands.slice(0, 6); }
-  else if (/\bانا\b/.test(' ' + n + ' ') && me()) { const mine = matchName(me().name || '', PARTNERS().filter(p => p.active !== false).map(p => ({ type: 'p', id: p.id, name: p.name }))); if (mine.length) res.cands = mine.slice(0, 1); }
+  const cands = matchName(mtokens, poolAll); let nameUsed = [];
+  if (cands.length) { const top = cands[0].sc; const best = cands.filter(c => c.sc >= top - .001); res.ambiguous = best.length > 1; res.cands = cands.slice(0, 6); nameUsed = cands[0].used; }
+  else if (/(^| )انا( |$)/.test(n) && me()) { const mine = matchName(nrm(me().name || '').split(' '), poolAll.filter(p => p.type === 'p')); if (mine.length) res.cands = mine.slice(0, 1); }
   const tp = res.cands[0] && res.cands[0].type;
-  if (tp === 'p' || !tp) { res.kind = ret ? 'return' : (paid && !heTook && !iTook) ? 'spend' : (iTook || heTook) ? 'take' : paid ? 'spend' : null; }
-  else { res.kind = iTook ? 'op_in' : iPaid ? 'pay_out' : (heTook && !paid) ? 'op_out' : paid || ret ? 'pay_in' : null; }
-  if (!tp && !res.kind) res.kind = null;
-  // البيان: الكلام اللي فاضل
-  const drop = new Set(); if (am) for (let i = am.from; i < am.to; i++) drop.add(i);
-  const nameToks = new Set(); for (const c of res.cands.slice(0, 1)) nrm(c.name).split(' ').forEach(x => nameToks.add(x.replace(/^ال/, '')));
-  const VERB = new Set('خد اخد خدت اخدت سحب سحبت استلم استلمت دفع دفعت دفعلي دفعتله سدد سددلي حول رجع رجعت رجعلي رد ردلي سلم حاسب حاسبت صرف صرفت اشتري اشتريت جاب امبارح امس اول انا هو'.split(' '));
-  res.note = tokens.filter((t, i) => !drop.has(i) && !nameToks.has(t.replace(/^ال/, '')) && !FILL.has(t) && !VERB.has(t) && !/^\d+([\/\-]\d+)*$/.test(t) && !(t in NUMW) && !(t in HUND)).join(' ').trim();
+  // البيان
+  const drop = new Set(); if (am) for (const k of am.idx) for (let i = ams[k].from; i < ams[k].to; i++) drop.add(i); nameUsed.forEach(i => drop.add(i)); if (tp === 'p' && !nameUsed.length) { /* "انا" */ }
+  res.note = tokens.filter((t, i) => !drop.has(i) && !FILL.has(t) && !VERB.has(t) && t !== 'ب' && t !== 'بسعر' && t !== 'علي' && !/^\d+([\/\-]\d+)*$/.test(t) && !(t in NUMW) && !(t in HUND) && !/^(امبارح|امس|اول|الف|الاف|ونص)$/.test(t)).join(' ').trim();
+  const moneyWord = /(فلوس|كاش|نقدي|تحويل|حواله|دفعه|عربون)/.test(n);
+  if (tp === 'p' || !tp) res.kind = ret ? 'return' : (spendV && !(heTook && !spendV)) && !(has('خد', 'اخد') && !has('دفع', 'صرف', 'حاسب', 'اشتري')) ? 'spend' : (iTook || heTook) ? 'take' : null;
+  else res.kind = iPaid ? 'pay_out' : iTook ? 'op_in' : gaveMe || ret ? 'pay_in' : heTook ? (moneyWord && !res.note.replace(/فلوس|كاش|نقدي|تحويل|حواله|دفعه|عربون/g, '').trim() ? 'pay_in' : 'op_out') : (res.note && res.amount ? 'op_out' : null);
+  if (tp === 'c' && res.kind === 'op_out' && /(^| )(دفعه|عربون)( |$)/.test(n)) res.kind = 'pay_in';
+  res.confident = !!(res.amount && res.kind && res.cands.length && !res.ambiguous && !(res.kind === 'spend' && !res.note) && res.cands[0].sc >= (tp === 'p' ? .6 : .8));
   return res;
 }
 let recog = null;
 function voiceDlg() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const ta = h('textarea', { rows: 3, placeholder: 'اضغط على المايك وقول مثلاً: علي خد من الورشة خمسة آلاف جنيه', style: { fontSize: '18px', width: '100%' } }); const out = h('div', {}); const mic = h('button', { class: 'btn pri big mic-big', type: 'button' }, '🎤 اضغط وتكلم'); let listening = false;
-  const m = modal({ title: 'سجّل بالصوت', wide: true, body: h('div', {}, h('div', { class: 'row', style: { marginBottom: '10px' } }, mic, h('span', { class: 'small mut' }, SR ? 'اتكلم بصوت واضح وبعدين استنى' : 'المتصفح ده مفيهوش ميكروفون جوه الصفحة. اكتب هنا أو استخدم المايك اللي على كيبورد التليفون')), ta, h('div', { style: { marginTop: '10px' } }, h('button', { class: 'btn', type: 'button', onclick: () => analyze() }, 'افهم الكلام')), out), foot: [h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إغلاق')], onClose: () => { try { recog && recog.abort(); } catch (e) { } } });
-  function analyze() {
-    out.innerHTML = ''; const t = ta.value.trim(); if (!t) return; const r = voiceParse(t);
-    const partners = PARTNERS().filter(p => p.active !== false); const sel = h('select', {}); const seen = new Set(); const add = (type, id, name) => { const k = type + id; if (seen.has(k)) return; seen.add(k); sel.appendChild(h('option', { value: k }, (type === 'p' ? '🤝 شريك: ' : '👤 عميل: ') + name)); };
+  const ta = h('textarea', { rows: 2, placeholder: 'اضغط المايك وقول مثلاً: حسن شد شاسيه بألف ومية — أو — علي خد خمسة آلاف', style: { fontSize: '18px', width: '100%' } }); const out = h('div', {}); const mic = h('button', { class: 'btn pri big mic-big', type: 'button' }, '🎤 اضغط وتكلم'); let listening = false, last = null;
+  const say = t => { try { if (!window.speechSynthesis) return; const u = new SpeechSynthesisUtterance(t); u.lang = 'ar-EG'; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) { } };
+  const m = modal({ title: 'سجّل بالصوت', wide: true, body: h('div', {}, h('div', { class: 'row', style: { marginBottom: '10px' } }, mic, h('span', { class: 'small mut' }, SR ? 'قول جملة واحدة وبعدين استنى، هيسجلها لوحده' : 'اكتب هنا أو استخدم المايك اللي على كيبورد التليفون')), ta, h('div', { style: { marginTop: '10px' } }, h('button', { class: 'btn', type: 'button', onclick: () => handle(ta.value, true) }, 'سجّل الكلام المكتوب')), out), foot: [h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إغلاق')], onClose: () => { try { recog && recog.abort(); } catch (e) { } } });
+  const nm = (type, id) => type === 'p' ? (partnerById(id) || {}).name : ((D.customers.find(c => c.id === id)) || {}).name;
+  const KL = { take: 'أخد من الورشة', spend: 'صرف', return: 'رجّع', op_out: 'أخد (عليه)', op_in: 'أنا أخدت منه', pay_in: 'دفعلي', pay_out: 'أنا دفعتله' };
+  async function save(type, id, k, a, date, note, bxv, r) {
+    const T0 = r ? r.text : ''; let undo;
+    if (type === 'p') { const x = await api('POST', '/api/pmoves', { partner: id, kind: k, amount: a, date, note, who: '', box: k === 'spend' ? null : bxv, src: 'voice' }); undo = () => api('POST', '/api/pmoves/' + x.id + '/delete', { reason: 'تراجع عن تسجيل بالصوت' }); }
+    else if (k === 'op_out' || k === 'op_in') { const qty = r && r.qty > 1 ? r.qty : 1; const x = await api('POST', '/api/ops', { customer: id, date, items: [{ desc: note || (k === 'op_out' ? 'شغل' : 'حاجة'), qty, price: qty > 1 ? Math.round(a / qty) : a }], notes: 'اتسجلت بالصوت: ' + T0, paid: 0, acct: 0, dir: k === 'op_out' ? 'out' : 'in' }); undo = () => api('POST', '/api/ops/' + x.id + '/delete', { reason: 'تراجع عن تسجيل بالصوت' }); }
+    else { const x = await api('POST', '/api/payments', { customer: id, amount: a, date, op: null, acct: 0, dir: k === 'pay_in' ? 'in' : 'out', notes: (note ? note + ' — ' : '') + 'بالصوت', box: bxv }); undo = () => api('POST', '/api/payments/' + x.id + '/delete', { reason: 'تراجع عن تسجيل بالصوت' }); }
+    await load(); render(); return undo;
+  }
+  async function done(type, id, k, a, date, note, bxv, r) {
+    const undo = await save(type, id, k, a, date, note, bxv, r); const txt = nm(type, id) + ' — ' + KL[k] + ' ' + (a / 100) + ' جنيه' + (note ? ' (' + note + ')' : '') + (date !== today() ? ' بتاريخ ' + dshow(date) : '');
+    out.innerHTML = ''; ta.value = ''; say('اتسجل. ' + txt);
+    out.appendChild(h('div', { class: 'card', style: { marginTop: '12px', borderColor: 'var(--ok,#16a34a)' } }, h('h3', { style: { color: '#16a34a' } }, '✅ اتسجل'), h('p', { style: { fontSize: '18px', margin: '6px 0' } }, txt), h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, busyBtn('↩ تراجع', 'btn', async () => { await undo(); await load(); render(); out.innerHTML = ''; toast('اتلغى', 'ok'); }), h('button', { class: 'btn pri', type: 'button', onclick: () => mic.onclick() }, '🎤 سجّل حاجة تانية'))));
+  }
+  function review(r) {
+    out.innerHTML = ''; const partners = PARTNERS().filter(p => p.active !== false); const sel = h('select', {}); const seen = new Set(); const add = (type, id, name) => { const k = type + id; if (seen.has(k)) return; seen.add(k); sel.appendChild(h('option', { value: k }, (type === 'p' ? '🤝 شريك: ' : '👤 عميل: ') + name)); };
     for (const c of r.cands) add(c.type, c.id, c.name); for (const p of partners) add('p', p.id, p.name); for (const c of D.customers.filter(c => !c.deleted).slice(0, 300)) add('c', c.id, c.name);
     if (!sel.options.length) { out.appendChild(h('p', { class: 'c-bad' }, 'مفيش شركاء ولا عملاء متسجلين')); return; }
+    const tie = r.cands.length ? r.cands.filter(c => c.sc >= r.cands[0].sc - .001) : [];
     if (r.cands[0]) sel.value = r.cands[0].type + r.cands[0].id; else sel.insertBefore(h('option', { value: '' }, '— اختار —'), sel.firstChild), sel.value = '';
     const kd = h('select', {}), amount = moneyInp(r.amount || ''), date = dateInp({ value: r.date }), note = inp({ value: r.note }); const bx = boxSel(null, true); if (!BOXES().length) bx.value = '';
-    const KP = [['take', 'أخد من الورشة'], ['spend', 'صرف / حاسب'], ['return', 'رجّع للورشة']], KC = [['op_out', 'هو أخد مني (شغل / بضاعة)'], ['pay_in', 'هو دفعلي'], ['pay_out', 'أنا دفعتله'], ['op_in', 'أنا أخدت منه']];
-    const fillK = () => { const isP = sel.value.startsWith('p'); kd.innerHTML = ''; for (const [v, l] of (isP ? KP : KC)) kd.appendChild(h('option', { value: v }, l)); kd.value = (isP ? KP : KC).some(x => x[0] === r.kind) ? r.kind : ''; if (!kd.value) kd.insertBefore(h('option', { value: '' }, '— اختار —'), kd.firstChild), kd.value = ''; boxRow.style.display = isP && kd.value !== 'spend' || !isP && /^pay/.test(kd.value) ? '' : 'none'; };
+    const KP = ['take', 'spend', 'return'], KC = ['op_out', 'pay_in', 'pay_out', 'op_in'];
+    const fillK = () => { const isP = sel.value.startsWith('p'); kd.innerHTML = ''; for (const v of (isP ? KP : KC)) kd.appendChild(h('option', { value: v }, KL[v])); kd.value = (isP ? KP : KC).includes(r.kind) ? r.kind : ''; if (!kd.value) kd.insertBefore(h('option', { value: '' }, '— اختار —'), kd.firstChild), kd.value = ''; boxRow.style.display = isP && kd.value !== 'spend' || !isP && /^pay/.test(kd.value) ? '' : 'none'; };
     const boxRow = fld('الخزنة / البنك', bx); sel.addEventListener('change', fillK); kd.addEventListener('change', fillK); fillK();
-    const say = () => { if (!window.speechSynthesis) return toast('الصوت مش شغال في المتصفح ده', 'err'); const nm = sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.replace(/^[^:]*:\s*/, '') : ''; const u = new SpeechSynthesisUtterance(nm + '، ' + (kd.selectedOptions[0] ? kd.selectedOptions[0].textContent : '') + '، ' + (toP(amount.value) ? toP(amount.value) / 100 : '') + ' جنيه' + (note.value ? '، ' + note.value : '')); u.lang = 'ar-EG'; speechSynthesis.cancel(); speechSynthesis.speak(u); };
-    out.appendChild(h('div', { class: 'card', style: { marginTop: '12px' } }, h('h3', {}, 'فهمت كده — راجع وبعدين سجّل'), r.ambiguous || !r.cands.length ? h('p', { class: 'small c-bad' }, !r.cands.length ? 'ماعرفتش الاسم، اختاره من القايمة' : 'في أكتر من اسم شبه بعض، اتأكد من الاسم') : null,
+    const go2 = async () => { const a = toP(amount.value); if (!sel.value) throw new Error('اختار الاسم'); if (!kd.value) throw new Error('اختار هو عمل إيه'); if (!a || Number.isNaN(a)) throw new Error('اكتب المبلغ'); if (!date.value) throw new Error('اكتب التاريخ صح'); await done(sel.value[0], Number(sel.value.slice(1)), kd.value, a, date.value, note.value, bx.value ? Number(bx.value) : null, r); };
+    out.appendChild(h('div', { class: 'card', style: { marginTop: '12px' } }, h('h3', {}, tie.length > 1 ? 'مين فيهم؟ دوس على الاسم' : 'راجع وبعدين سجّل'),
+      tie.length > 1 ? h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', marginBottom: '10px' } }, tie.slice(0, 6).map(c => h('button', { class: 'btn pri', type: 'button', onclick: () => { sel.value = c.type + c.id; fillK(); if (r.amount && r.kind && !(r.kind === 'spend' && !r.note)) go2().catch(e => toast(e.message, 'err')); } }, (c.type === 'p' ? '🤝 ' : '') + c.name))) : (!r.cands.length ? h('p', { class: 'small c-bad' }, 'ماعرفتش الاسم، اختاره من القايمة') : null),
       h('div', { class: 'fg' }, fld('مين', sel), fld('عمل إيه', kd), fld('المبلغ', amount), fld('التاريخ', date), boxRow, fld('على إيه / ملاحظات', note, { full: true })),
-      h('div', { class: 'row', style: { marginTop: '12px', flexWrap: 'wrap' } }, h('button', { class: 'btn', type: 'button', onclick: say }, '🔊 اسمع اللي فهمته'), h('div', { class: 'sp' }), busyBtn('سجّل', 'pri big', async () => {
-        const a = toP(amount.value); if (!sel.value) throw new Error('اختار الاسم'); if (!kd.value) throw new Error('اختار هو عمل إيه'); if (!a || Number.isNaN(a)) throw new Error('اكتب المبلغ'); if (!date.value) throw new Error('اكتب التاريخ صح'); const id = Number(sel.value.slice(1)), k = kd.value, bxv = bx.value ? Number(bx.value) : null;
-        if (sel.value[0] === 'p') await api('POST', '/api/pmoves', { partner: id, kind: k, amount: a, date: date.value, note: note.value, who: '', box: k === 'spend' ? null : bxv, src: 'voice' });
-        else if (k === 'op_out' || k === 'op_in') await api('POST', '/api/ops', { customer: id, date: date.value, items: [{ desc: note.value || (k === 'op_out' ? 'شغل' : 'حاجة'), qty: 1, price: a }], notes: 'اتسجلت بالصوت: ' + r.text, paid: 0, acct: 0, dir: k === 'op_out' ? 'out' : 'in' });
-        else await api('POST', '/api/payments', { customer: id, amount: a, date: date.value, op: null, acct: 0, dir: k === 'pay_in' ? 'in' : 'out', notes: (note.value ? note.value + ' — ' : '') + 'بالصوت', box: bxv });
-        m.close(); toast('تم التسجيل', 'ok'); await load(); render();
-      }))));
+      h('div', { class: 'row', style: { marginTop: '12px', flexWrap: 'wrap' } }, h('div', { class: 'sp' }), busyBtn('سجّل', 'pri big', go2))));
+  }
+  async function handle(text, manual) {
+    const t = String(text || '').trim(); if (!t) return; ta.value = t; const r = voiceParse(t); last = r;
+    if (r.confident) { const c = r.cands[0]; try { await done(c.type, c.id, r.kind, r.amount, r.date, r.note, c.type === 'p' && r.kind !== 'spend' || c.type === 'c' && /^pay/.test(r.kind) ? (defBox() || null) : null, r); } catch (e) { toast(e.message, 'err'); review(r); } } else review(r);
   }
   if (SR) {
     mic.onclick = () => {
       if (listening) { try { recog.stop(); } catch (e) { } return; }
-      try { recog = new SR(); } catch (e) { return toast('الميكروفون مش متاح', 'err'); } recog.lang = 'ar-EG'; recog.interimResults = true; recog.continuous = false; let fin = '';
+      try { recog = new SR(); } catch (e) { return toast('الميكروفون مش متاح', 'err'); } recog.lang = 'ar-EG'; recog.interimResults = true; recog.continuous = false; out.innerHTML = '';
       recog.onstart = () => { listening = true; mic.textContent = '⏹ بسمعك… اضغط لما تخلص'; mic.classList.add('rec'); };
-      recog.onresult = e => { let t = ''; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript + ' '; ta.value = t.trim(); fin = t; };
+      recog.onresult = e => { let t = ''; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript + ' '; ta.value = t.trim(); };
       recog.onerror = e => { listening = false; mic.textContent = '🎤 اضغط وتكلم'; mic.classList.remove('rec'); toast(e.error === 'not-allowed' ? 'لازم تسمح للمتصفح بالميكروفون' : e.error === 'no-speech' ? 'ماسمعتش حاجة، جرب تاني' : 'حصلت مشكلة في الصوت (' + e.error + ')', 'err'); };
-      recog.onend = () => { listening = false; mic.textContent = '🎤 اضغط وتكلم'; mic.classList.remove('rec'); if (ta.value.trim()) analyze(); };
+      recog.onend = () => { listening = false; mic.textContent = '🎤 اضغط وتكلم'; mic.classList.remove('rec'); if (ta.value.trim()) handle(ta.value, false); };
       try { recog.start(); } catch (e) { toast('الميكروفون مشغول، جرب تاني', 'err'); }
     };
+    setTimeout(() => { try { mic.onclick(); } catch (e) { } }, 150);
   } else mic.onclick = () => ta.focus();
   return m;
 }
