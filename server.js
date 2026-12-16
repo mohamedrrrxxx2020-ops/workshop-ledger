@@ -6,8 +6,8 @@ const PORT = Number(process.env.PORT || 8080);
 const PUB = fs.existsSync(path.join(__dirname, 'public', 'index.html')) ? path.join(__dirname, 'public') : __dirname;   // يعمل سواء الملفات في public/ أو بجوار السيرفر
 const STATIC = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest', '/sw.js': 'sw.js', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png', '/icon-maskable-512.png': 'icon-maskable-512.png', '/apple-touch-icon.png': 'apple-touch-icon.png' };
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
-const TABLES = ['users', 'customers', 'ops', 'payments', 'audit', 'acct_types', 'workers', 'wlog', 'payrolls', 'boxes', 'moves'];
-const MONEY_T = ['workers', 'wlog', 'payrolls', 'boxes', 'moves'];
+const TABLES = ['users', 'customers', 'ops', 'payments', 'audit', 'acct_types', 'workers', 'wlog', 'payrolls', 'boxes', 'moves', 'partners', 'pmoves'];
+const MONEY_T = ['workers', 'wlog', 'payrolls', 'boxes', 'moves', 'partners', 'pmoves'];
 const SNAP_KEEP = 30, SNAP_EVERY = 24 * 3600 * 1000;
 
 // ---------------- التخزين ----------------
@@ -353,6 +353,26 @@ H['POST /api/moves'] = async (u, b) => { needMoney(u); need(u, 'create'); const 
   await commit([{ t: 'moves', row }, aud(u, 'create', 'moves', row.id, lbl)]); return { id: row.id }; };
 H['POST /api/moves/:id/delete'] = async (u, b, req, id) => { needMoney(u); need(u, 'delete'); const m = T.moves.get(Number(id)); if (!live(m)) throw new E('الحركة غير موجودة'); const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف');
   await commit([{ t: 'moves', row: stamp(u, Object.assign({}, m, { deleted: true, del_reason: reason, del_at: nowIso(), del_by: u.id })) }, aud(u, 'delete', 'moves', m.id, 'حذف حركة خزنة ' + fm(m.amount) + (m.note ? ': ' + m.note : ''), { reason })]); return { ok: true }; };
+// الشركاء: اللي بياخده من الورشة، واللي بيصرفه / بيحاسب بيه، واللي بيرجّعه
+const partnerOf = id => { const p = T.partners.get(Number(id)); if (!live(p)) throw new E('الشريك غير موجود'); return p; };
+const PK = { take: 'أخد من الورشة', spend: 'صرف / حاسب', return: 'رجّع للورشة' };
+const pBal = id => { let t = 0; for (const m of all('pmoves')) if (live(m) && m.partner === id) t += m.kind === 'take' ? m.amount : -m.amount; return t; };
+H['POST /api/partners'] = async (u, b) => { mgr(u); const name = str(b.name, 80); if (!name) throw new E('اكتب اسم الشريك'); if (all('partners').some(x => live(x) && x.name === name)) throw new E('في شريك بنفس الاسم');
+  const row = stamp(u, { id: nid('partners'), name, notes: str(b.notes, 300), active: true }, true);
+  await commit([{ t: 'partners', row }, aud(u, 'create', 'partners', row.id, 'إضافة شريك: ' + name)]); return { id: row.id }; };
+H['PUT /api/partners/:id'] = async (u, b, req, id) => { mgr(u); const x = partnerOf(id); const name = str(b.name, 80) || x.name; if (all('partners').some(y => live(y) && y.id !== x.id && y.name === name)) throw new E('في شريك بنفس الاسم');
+  const row = stamp(u, Object.assign({}, x, { name, notes: b.notes === undefined ? x.notes : str(b.notes, 300), active: b.active !== false }));
+  await commit([{ t: 'partners', row }, aud(u, 'update', 'partners', x.id, 'تعديل الشريك ' + name + (x.name !== name ? ' (كان ' + x.name + ')' : ''))]); return { ok: true }; };
+H['POST /api/partners/:id/delete'] = async (u, b, req, id) => { mgr(u); const x = partnerOf(id); if (all('pmoves').some(m => live(m) && m.partner === x.id)) throw new E('الشريك ده عليه حركات. امسحها الأول أو وقّفه بدل ما تمسحه'); const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف');
+  await commit([{ t: 'partners', row: stamp(u, Object.assign({}, x, { deleted: true, del_reason: reason, del_at: nowIso(), del_by: u.id })) }, aud(u, 'delete', 'partners', x.id, 'حذف الشريك: ' + x.name, { reason })]); return { ok: true }; };
+H['POST /api/pmoves'] = async (u, b) => { needMoney(u); need(u, 'create'); const p = partnerOf(b.partner); if (p.active === false) throw new E('الشريك ده موقوف'); const kind = ['take', 'spend', 'return'].includes(b.kind) ? b.kind : null; if (!kind) throw new E('نوع الحركة غير صحيح');
+  const amount = money(b.amount, 'المبلغ'); if (!amount) throw new E('اكتب المبلغ'); const note = str(b.note, 300); const who = str(b.who, 100);
+  if (kind === 'spend' && !note && !who) throw new E('اكتب صرف على إيه أو حاسب مين');
+  const box = kind === 'spend' ? null : optBox(b.box);
+  const row = stamp(u, { id: nid('pmoves'), partner: p.id, kind, amount, date: date(b.date), note, who, box, src: b.src === 'voice' ? 'voice' : undefined }, true); if (!row.src) delete row.src;
+  await commit([{ t: 'pmoves', row }, aud(u, 'create', 'pmoves', row.id, p.name + ' — ' + PK[kind] + ' ' + fm(amount) + (who ? ' (' + who + ')' : '') + (note ? ': ' + note : '') + (b.src === 'voice' ? ' [بالصوت]' : ''))]); return { id: row.id, bal: pBal(p.id) }; };
+H['POST /api/pmoves/:id/delete'] = async (u, b, req, id) => { needMoney(u); need(u, 'delete'); const m = T.pmoves.get(Number(id)); if (!live(m)) throw new E('الحركة غير موجودة'); const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف'); const p = T.partners.get(m.partner);
+  await commit([{ t: 'pmoves', row: stamp(u, Object.assign({}, m, { deleted: true, del_reason: reason, del_at: nowIso(), del_by: u.id })) }, aud(u, 'delete', 'pmoves', m.id, 'حذف حركة ' + (p ? p.name : '') + ' — ' + PK[m.kind] + ' ' + fm(m.amount), { reason })]); return { ok: true }; };
 H['GET /api/users'] = async u => { mgr(u); return { users: all('users').map(pubUser) }; };
 H['POST /api/users'] = async (u, b) => {
   mgr(u); const un = str(b.username, 40).toLowerCase(); if (!/^[a-z0-9_.\-]{3,40}$/.test(un)) throw new E('اسم الدخول بالإنجليزي 3 أحرف فأكثر (حروف وأرقام)');

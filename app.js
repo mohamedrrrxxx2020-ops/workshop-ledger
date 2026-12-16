@@ -717,6 +717,7 @@ function boxLines(b) {
   const L = [], ok = d => d >= b.since;
   for (const p of D.payments) if (!p.deleted && p.box === b.id && ok(p.date) && CUST.has(p.customer)) L.push({ d: p.date, at: p.created_at, k: 'pay', desc: (pDir(p) === 'out' ? 'دفعتله: ' : 'دفعة من ') + custLbl(p, 1) + (p.notes ? ' — ' + p.notes : ''), amt: pDir(p) === 'out' ? -p.amount : p.amount, href: '#/c/' + p.customer });
   for (const m of D.moves || []) { if (m.deleted || !ok(m.date)) continue; if (m.box === b.id) L.push({ d: m.date, at: m.created_at, k: 'move', m, desc: m.kind === 'xfer' ? 'تحويل إلى ' + boxName(m.to) : (m.kind === 'in' ? 'إيداع: ' : 'مصروف: ') + m.note, amt: m.kind === 'in' ? m.amount : -m.amount }); if (m.kind === 'xfer' && m.to === b.id) L.push({ d: m.date, at: m.created_at, k: 'move', m, desc: 'تحويل من ' + boxName(m.box), amt: m.amount }); }
+  for (const m of D.pmoves || []) if (!m.deleted && m.box === b.id && ok(m.date) && m.kind !== 'spend') { const pr = (D.partners || []).find(x => x.id === m.partner); L.push({ d: m.date, at: m.created_at, k: 'pm', desc: (m.kind === 'take' ? 'أخد ' : 'رجّع ') + (pr ? pr.name : '') + (m.note ? ' — ' + m.note : ''), amt: m.kind === 'take' ? -m.amount : m.amount, href: '#/p/' + m.partner }); }
   for (const l of WLOG()) if (l.box === b.id && ok(l.date) && (l.kind === 'advance' || l.kind === 'repay')) { const w = workerById(l.worker); L.push({ d: l.date, at: l.created_at, k: 'wl', desc: (l.kind === 'advance' ? 'سلفة لـ ' : 'رد سلفة من ') + (w ? w.name : ''), amt: l.kind === 'advance' ? -l.amount : l.amount, href: '#/w/' + l.worker }); }
   for (const p of PAYR()) if (p.box === b.id && ok(p.date)) { const w = workerById(p.worker); L.push({ d: p.date, at: p.created_at, k: 'pr', desc: 'قبض ' + (w ? w.name : '') + ' — أسبوع ' + dshow(p.week).slice(0, 5), amt: -p.net, href: '#/w/' + p.worker }); }
   L.sort((x, y) => x.d.localeCompare(y.d) || String(x.at).localeCompare(String(y.at)));
@@ -825,6 +826,148 @@ function pageWorker(id) {
     w.notes ? h('p', { class: 'small mut' }, '📝 ' + w.notes) : null];
 }
 
+// ---------- الشركاء ----------
+const PARTNERS = () => (D.partners || []).filter(p => !p.deleted);
+const PMOVES = () => (D.pmoves || []).filter(m => !m.deleted);
+const partnerById = id => PARTNERS().find(p => p.id === id);
+const PKN = { take: 'أخد من الورشة', spend: 'صرف / حاسب', return: 'رجّع للورشة' };
+const pSign = m => m.kind === 'take' ? 1 : -1;
+const pBal = id => PMOVES().filter(m => m.partner === id).reduce((t, m) => t + pSign(m) * m.amount, 0);
+const pSum = (id, k) => PMOVES().filter(m => m.partner === id && m.kind === k).reduce((t, m) => t + m.amount, 0);
+const pLines = id => { const L = PMOVES().filter(m => m.partner === id).sort((a, b) => a.date.localeCompare(b.date) || String(a.created_at).localeCompare(String(b.created_at)) || a.id - b.id); let o = 0; for (const m of L) { o += pSign(m) * m.amount; m.o = o; } return L; };
+const pDesc = m => (m.who ? 'حاسب ' + m.who : '') + (m.who && m.note ? ' — ' : '') + (m.note || '') + (m.box ? (m.who || m.note ? ' • ' : '') + boxName(m.box) : '');
+const pBalTxt = b => b > 0 ? 'معاه ' + fm(b) : b < 0 ? 'ليه عند الورشة ' + fm(-b) : 'متصفّي';
+function partnerRep(p) {
+  const L = pLines(p.id);
+  return { file: 'partner-' + p.id, title: 'حساب الشريك: ' + p.name, sub: pBalTxt(pBal(p.id)), summary: [['أخد من الورشة', fm(pSum(p.id, 'take'))], ['صرف / حاسب', fm(pSum(p.id, 'spend'))], ['رجّع', fm(pSum(p.id, 'return'))], ['الباقي معاه', fm(pBal(p.id))]], cols: [{ h: 'التاريخ', w: 130 }, { h: 'النوع', w: 130 }, { h: 'البيان' }, { h: 'المبلغ', n: 1, w: 130 }, { h: 'الباقي معاه', n: 1, w: 140 }], rows: L.map(m => [dshow(m.date), PKN[m.kind], pDesc(m), m.amount, m.o]) };
+}
+function partnerDlg(p) {
+  const name = inp({ value: p ? p.name : '', placeholder: 'مثال: علي الزلفي' }), notes = inp({ value: p ? p.notes || '' : '' }), act = h('input', { type: 'checkbox', checked: p ? p.active !== false : true });
+  const m = modal({ title: p ? 'تعديل ' + p.name : 'شريك جديد', body: h('div', { class: 'fg' }, fld('الاسم', name, { full: true }), fld('ملاحظات', notes, { full: true }), p ? h('label', { class: 'row full', style: { gap: '8px', cursor: 'pointer' } }, act, 'شغال') : null),
+    foot: [busyBtn('حفظ', 'pri big', async () => { const body = { name: name.value, notes: notes.value, active: p ? act.checked : true }; if (p) await api('PUT', '/api/partners/' + p.id, body); else await api('POST', '/api/partners', body); m.close(); toast('تم الحفظ', 'ok'); await load(); render(); }), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] });
+  setTimeout(() => name.focus(), 60);
+}
+// pre: { partner, kind, amount (قروش), date, note, who, voice }
+function pmoveDlg(kind, partnerId, pre) {
+  pre = pre || {}; const ps = PARTNERS().filter(p => p.active !== false); if (!ps.length) return toast('ضيف شريك الأول', 'err');
+  const who = h('select', {}, ps.map(p => h('option', { value: p.id }, p.name))); who.value = String(partnerId || ps[0].id);
+  const kd = h('select', {}, Object.keys(PKN).map(k => h('option', { value: k }, PKN[k]))); kd.value = kind || 'take';
+  const amount = moneyInp(pre.amount || ''), date = dateInp({ value: pre.date || today() }), note = inp({ value: pre.note || '', placeholder: 'مثال: بنزين، قطع غيار، مرتبات' }), whom = inp({ value: pre.who || '', placeholder: 'اسم اللي حاسبه (اختياري)' });
+  const bx = boxSel(pre.box === undefined ? null : pre.box, true); if (pre.box === undefined && !BOXES().some(b => b.active !== false)) bx.value = '';
+  const boxF = fld('من / إلى (الخزنة أو البنك)', bx), whomF = fld('حاسب مين', whom), noteF = fld('على إيه / ملاحظات', note, { full: true });
+  const sync = () => { const k = kd.value; boxF.style.display = k === 'spend' ? 'none' : ''; whomF.style.display = k === 'spend' ? '' : 'none'; boxF.firstChild.firstChild.textContent = k === 'take' ? 'اتسحب من' : 'اتحط في'; };
+  kd.addEventListener('change', sync); sync();
+  const m = modal({ title: 'حركة شريك' + (pre.voice ? ' 🎤' : ''), body: h('div', { class: 'fg' }, fld('الشريك', who), fld('النوع', kd), fld('المبلغ', amount), fld('التاريخ', date), boxF, whomF, noteF),
+    foot: [busyBtn('سجّل', 'pri big', async () => { const a = toP(amount.value); if (!a || Number.isNaN(a)) throw new Error('اكتب المبلغ'); if (!date.value) throw new Error('اكتب التاريخ صح'); const k = kd.value; await api('POST', '/api/pmoves', { partner: Number(who.value), kind: k, amount: a, date: date.value, note: note.value, who: k === 'spend' ? whom.value : '', box: k === 'spend' ? null : (bx.value ? Number(bx.value) : null), src: pre.voice ? 'voice' : undefined }); m.close(); toast('تم التسجيل', 'ok'); await load(); render(); }), h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إلغاء')] });
+  setTimeout(() => amount.focus(), 60);
+}
+async function delPmove(mv) { const r = await reasonDlg('حذف الحركة', PKN[mv.kind] + ' ' + fm(mv.amount) + (mv.note ? ' — ' + mv.note : '')); if (!r) return; try { await api('POST', '/api/pmoves/' + mv.id + '/delete', { reason: r }); toast('تم الحذف', 'ok'); await load(); render(); } catch (e) { toast(e.message, 'err'); } }
+function pageUnauth() { return [h('div', { class: 'empty' }, 'الصفحة دي للمدير أو اللي المدير يسمحله')]; }
+function pagePartners() {
+  if (!canMoney()) return pageUnauth(); const ps = PARTNERS().filter(p => p.active !== false || pBal(p.id) !== 0);
+  return [h('div', { class: 'top' }, h('h1', {}, 'الشركاء'), h('div', { class: 'sp' }), isMgr() ? h('button', { class: 'btn pri big', onclick: () => partnerDlg() }, ic('plus'), 'شريك جديد') : null),
+    ps.length ? h('div', { class: 'grid g2' }, ps.map(p => { const b = pBal(p.id); return h('div', { class: 'card dcard' }, h('div', { class: 'row' }, h('a', { href: '#/p/' + p.id, style: { flex: 1 } }, h('b', { style: { fontSize: '18px' } }, p.name), h('div', { class: 'small mut' }, pBalTxt(b))), M(b, b < 0 ? 'c-bad' : '')), h('div', { class: 'row', style: { marginTop: '10px', flexWrap: 'wrap' } }, h('button', { class: 'btn sm', onclick: () => pmoveDlg('take', p.id) }, '💰 أخد'), h('button', { class: 'btn sm', onclick: () => pmoveDlg('spend', p.id) }, '🧾 صرف / حاسب'), h('button', { class: 'btn sm', onclick: () => pmoveDlg('return', p.id) }, '↩ رجّع'))); })) : h('div', { class: 'card empty' }, isMgr() ? 'لسه مفيش شركاء. اضغط «شريك جديد» وضيف علي وعلاء.' : 'لسه مفيش شركاء'),
+    h('p', { class: 'small mut', style: { marginTop: '12px' } }, 'الباقي معاه = اللي أخده من الورشة - اللي صرفه وحاسب بيه - اللي رجّعه. لو صرف أكتر من اللي أخده بيبقى له فلوس عند الورشة.')];
+}
+function pagePartner(id) {
+  if (!canMoney()) return pageUnauth(); const p = partnerById(id); if (!p) return [h('div', { class: 'empty' }, 'الشريك مش موجود'), h('a', { class: 'btn', href: '#/partners' }, 'رجوع')];
+  const L = pLines(p.id).reverse(), b = pBal(p.id);
+  return [h('div', { class: 'top' }, h('a', { class: 'btn sm ghost', href: '#/partners' }, ic('back'), 'الشركاء'), h('h1', {}, p.name), p.active === false ? h('span', { class: 'badge b-mut' }, 'موقوف') : null, h('div', { class: 'sp' }), isMgr() ? h('button', { class: 'btn sm', onclick: () => partnerDlg(p) }, ic('edit'), 'تعديل') : null),
+    h('div', { class: 'grid g4', style: { marginBottom: '16px' } }, kpi('أخد من الورشة', M(pSum(p.id, 'take')), 'إجمالي', 'amb', 'money'), kpi('صرف / حاسب', M(pSum(p.id, 'spend')), 'إجمالي', 'sky', 'pay'), kpi('رجّع', M(pSum(p.id, 'return')), 'إجمالي', 'ok', 'pay'), kpi('الباقي معاه', M(b), pBalTxt(b), b < 0 ? 'bad' : 'pri', 'due')),
+    h('div', { class: 'row', style: { marginBottom: '14px', flexWrap: 'wrap' } }, h('button', { class: 'btn', onclick: () => pmoveDlg('take', p.id) }, '💰 أخد'), h('button', { class: 'btn', onclick: () => pmoveDlg('spend', p.id) }, '🧾 صرف / حاسب'), h('button', { class: 'btn', onclick: () => pmoveDlg('return', p.id) }, '↩ رجّع'), h('div', { class: 'sp' }), repBtns(() => partnerRep(p))),
+    L.length ? h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'التاريخ'), h('th', {}, 'النوع'), h('th', {}, 'البيان'), h('th', { class: 'n' }, 'المبلغ'), h('th', { class: 'n' }, 'الباقي معاه'), h('th', {}, ''))),
+      h('tbody', {}, L.map(m => h('tr', {}, h('td', {}, dshow(m.date)), h('td', {}, PKN[m.kind] + (m.src === 'voice' ? ' 🎤' : '')), h('td', {}, pDesc(m)), h('td', { class: 'n' }, h('span', { class: m.kind === 'take' ? 'c-bad' : 'c-ok', dir: 'ltr' }, m.kind === 'take' ? '+' : '-', M(m.amount))), h('td', { class: 'n' }, M(m.o, m.o < 0 ? 'c-bad' : '')), h('td', {}, can('delete') ? h('button', { class: 'btn sm ghost', title: 'حذف', onclick: () => delPmove(m) }, ic('trash')) : null)))))) : h('div', { class: 'card empty' }, 'مفيش حركات لسه'),
+    p.notes ? h('p', { class: 'small mut' }, '📝 ' + p.notes) : null];
+}
+
+// ---------- الكلام بالصوت ----------
+const nrm = s => String(s || '').replace(/[ً-ٰٟـ]/g, '').replace(/[٠-٩]/g, c => '٠١٢٣٤٥٦٧٨٩'.indexOf(c)).replace(/[۰-۹]/g, c => '۰۱۲۳۴۵۶۷۸۹'.indexOf(c)).replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي').replace(/ث/g, 'ت').replace(/ذ/g, 'د').replace(/[،,؛;.!؟?"']/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+const NUMW = { صفر: 0, واحد: 1, واحده: 1, اتنين: 2, اثنين: 2, اتنان: 2, تلاته: 3, تلات: 3, اربعه: 4, اربع: 4, خمسه: 5, خمس: 5, سته: 6, ست: 6, سبعه: 7, سبع: 7, تمانيه: 8, تمن: 8, تسعه: 9, تسع: 9, عشره: 10, عشر: 10, حداشر: 11, احداشر: 11, اتناشر: 12, اثناشر: 12, تلتاشر: 13, تلاتاشر: 13, اربعتاشر: 14, خمستاشر: 15, ستاشر: 16, سبعتاشر: 17, تمنتاشر: 18, تسعتاشر: 19, عشرين: 20, تلاتين: 30, اربعين: 40, خمسين: 50, ستين: 60, سبعين: 70, تمانين: 80, تسعين: 90 };
+const HUND = { ميه: 100, مايه: 100, ميت: 100, ميتين: 200, مايتين: 200, تلتميه: 300, تلاتميه: 300, تلتمايه: 300, ربعميه: 400, اربعميه: 400, خمسميه: 500, خمسمايه: 500, ستميه: 600, ستمايه: 600, سبعميه: 700, سبعمايه: 700, تمنميه: 800, تمانميه: 800, تمنمايه: 800, تسعميه: 900, تسعمايه: 900 };
+// بيرجع { v: الرقم بالجنيه, from, to } لأول رقم في الكلام (أرقام أو كلمات)
+function findAmount(tokens) {
+  const isN = w => w in NUMW || w in HUND || /^(الف|الاف|الفين|مليون|\d[\d,]*(\.\d+)?)$/.test(w); tokens = tokens.map(w => w.length > 2 && w[0] === 'ب' && isN(w.slice(1)) ? w.slice(1) : w);
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i].replace(/,/g, ''); if (/^\d+(\.\d+)?$/.test(t)) { let v = Number(t), j = i + 1; const nx = tokens[j]; if (nx && /^(الف|الاف|الفين)$/.test(nx)) { v *= nx === 'الفين' ? 2000 : 1000; j++; } else if (nx && /^(مليون)$/.test(nx)) { v *= 1e6; j++; } if (tokens[j] === 'ونص') { v += v >= 1000 ? 500 : 0.5; j++; } return { v, from: i, to: j }; }
+  }
+  for (let i = 0; i < tokens.length; i++) {
+    let j = i, total = 0, cur = 0, got = false, last = 0;
+    while (j < tokens.length) {
+      let w = tokens[j]; if (w.length > 2 && w[0] === 'و' && (w.slice(1) in NUMW || w.slice(1) in HUND || /^(الف|الاف|الفين|نص|ربع)$/.test(w.slice(1)))) w = w.slice(1);
+      if (w in NUMW) { cur += NUMW[w]; got = true; last = 1; } else if (w in HUND) { cur += HUND[w]; got = true; last = 100; } else if (w === 'الف') { total += (cur || 1) * 1000; cur = 0; got = true; last = 1000; } else if (w === 'الفين') { total += 2000; cur = 0; got = true; last = 1000; } else if (w === 'الاف') { total += (cur || 1) * 1000; cur = 0; got = true; last = 1000; } else if (w === 'نص' && got) { total += last >= 1000 ? 500 : last === 100 ? 50 : 0.5; last = 0; } else if (w === 'ربع' && got) { total += last >= 1000 ? 250 : last === 100 ? 25 : 0.25; last = 0; } else break; j++;
+    }
+    if (got && (total + cur) > 0) return { v: total + cur, from: i, to: j };
+  }
+  return null;
+}
+const FILL = new Set('انا ده دي دا ال علي علشان عشان في على علي من مني منه ليه له لي ليا الي اللي ب و ف يا يعني سجل سجلي سجلّ اكتب حساب عند عن مع جنيه جنية جنيها جنيهات الجنيه بس كده كدا بتاع بتاعه'.split(' '));
+function matchName(text, pool) {
+  const tk = nrm(text).split(' ').map(x => x.replace(/^ال/, '')); const out = [];
+  for (const it of pool) { const nt = nrm(it.name).split(' ').map(x => x.replace(/^ال/, '')).filter(x => x.length > 1); if (!nt.length) continue; let sc = 0; for (const n of nt) if (tk.some(t => t === n)) sc += 1; if (sc) out.push(Object.assign({ sc: sc / nt.length + sc }, it)); }
+  return out.sort((a, b) => b.sc - a.sc);
+}
+function voiceParse(text) {
+  const raw = String(text || ''), n = nrm(raw), tokens = n.split(' ').filter(Boolean); const res = { text: raw, kind: null, amount: null, date: today(), cands: [], note: '', ambiguous: false };
+  const am = findAmount(tokens); if (am) res.amount = Math.round(am.v * 100);
+  const has = (...ws) => tokens.some(t => ws.includes(t));
+  const iTook = has('خدت', 'اخدت', 'سحبت', 'استلمت'), heTook = has('خد', 'اخد', 'سحب', 'استلم'), iPaid = has('دفعتله', 'دفعتلو', 'ادتله', 'ادّيته', 'سلمتله', 'حولتله'), paid = has('دفع', 'دفعلي', 'سدد', 'سددلي', 'حول', 'حوللي', 'جاب', 'دفعت', 'صرف', 'صرفت', 'حاسب', 'حاسبت', 'اشتري', 'اشتريت'), ret = has('رجع', 'رجعت', 'رجعلي', 'رد', 'ردلي', 'رجّع', 'سلم', 'سلّم', 'ردّ');
+  const when = n.includes('اول امبارح') || n.includes('اول امس') ? -2 : n.includes('امبارح') || n.includes('امس') ? -1 : 0; if (when) res.date = addDays(today(), when);
+  const dm = n.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/); if (dm) { const iso = dmyToIso(dm[1] + '/' + dm[2] + '/' + dm[3]); if (iso) res.date = iso; }
+  // مين؟
+  const pool = PARTNERS().filter(p => p.active !== false).map(p => ({ type: 'p', id: p.id, name: p.name })).concat(D.customers.filter(c => !c.deleted).map(c => ({ type: 'c', id: c.id, name: c.name })));
+  let cands = matchName(n, pool); if (cands.length) { const top = cands[0].sc; const best = cands.filter(c => c.sc === top); res.ambiguous = best.length > 1; res.cands = cands.slice(0, 6); }
+  else if (/\bانا\b/.test(' ' + n + ' ') && me()) { const mine = matchName(me().name || '', PARTNERS().filter(p => p.active !== false).map(p => ({ type: 'p', id: p.id, name: p.name }))); if (mine.length) res.cands = mine.slice(0, 1); }
+  const tp = res.cands[0] && res.cands[0].type;
+  if (tp === 'p' || !tp) { res.kind = ret ? 'return' : (paid && !heTook && !iTook) ? 'spend' : (iTook || heTook) ? 'take' : paid ? 'spend' : null; }
+  else { res.kind = iTook ? 'op_in' : iPaid ? 'pay_out' : (heTook && !paid) ? 'op_out' : paid || ret ? 'pay_in' : null; }
+  if (!tp && !res.kind) res.kind = null;
+  // البيان: الكلام اللي فاضل
+  const drop = new Set(); if (am) for (let i = am.from; i < am.to; i++) drop.add(i);
+  const nameToks = new Set(); for (const c of res.cands.slice(0, 1)) nrm(c.name).split(' ').forEach(x => nameToks.add(x.replace(/^ال/, '')));
+  const VERB = new Set('خد اخد خدت اخدت سحب سحبت استلم استلمت دفع دفعت دفعلي دفعتله سدد سددلي حول رجع رجعت رجعلي رد ردلي سلم حاسب حاسبت صرف صرفت اشتري اشتريت جاب امبارح امس اول انا هو'.split(' '));
+  res.note = tokens.filter((t, i) => !drop.has(i) && !nameToks.has(t.replace(/^ال/, '')) && !FILL.has(t) && !VERB.has(t) && !/^\d+([\/\-]\d+)*$/.test(t) && !(t in NUMW) && !(t in HUND)).join(' ').trim();
+  return res;
+}
+let recog = null;
+function voiceDlg() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const ta = h('textarea', { rows: 3, placeholder: 'اضغط على المايك وقول مثلاً: علي خد من الورشة خمسة آلاف جنيه', style: { fontSize: '18px', width: '100%' } }); const out = h('div', {}); const mic = h('button', { class: 'btn pri big mic-big', type: 'button' }, '🎤 اضغط وتكلم'); let listening = false;
+  const m = modal({ title: 'سجّل بالصوت', wide: true, body: h('div', {}, h('div', { class: 'row', style: { marginBottom: '10px' } }, mic, h('span', { class: 'small mut' }, SR ? 'اتكلم بصوت واضح وبعدين استنى' : 'المتصفح ده مفيهوش ميكروفون جوه الصفحة. اكتب هنا أو استخدم المايك اللي على كيبورد التليفون')), ta, h('div', { style: { marginTop: '10px' } }, h('button', { class: 'btn', type: 'button', onclick: () => analyze() }, 'افهم الكلام')), out), foot: [h('button', { class: 'btn ghost', onclick: () => m.close() }, 'إغلاق')], onClose: () => { try { recog && recog.abort(); } catch (e) { } } });
+  function analyze() {
+    out.innerHTML = ''; const t = ta.value.trim(); if (!t) return; const r = voiceParse(t);
+    const partners = PARTNERS().filter(p => p.active !== false); const sel = h('select', {}); const seen = new Set(); const add = (type, id, name) => { const k = type + id; if (seen.has(k)) return; seen.add(k); sel.appendChild(h('option', { value: k }, (type === 'p' ? '🤝 شريك: ' : '👤 عميل: ') + name)); };
+    for (const c of r.cands) add(c.type, c.id, c.name); for (const p of partners) add('p', p.id, p.name); for (const c of D.customers.filter(c => !c.deleted).slice(0, 300)) add('c', c.id, c.name);
+    if (!sel.options.length) { out.appendChild(h('p', { class: 'c-bad' }, 'مفيش شركاء ولا عملاء متسجلين')); return; }
+    if (r.cands[0]) sel.value = r.cands[0].type + r.cands[0].id; else sel.insertBefore(h('option', { value: '' }, '— اختار —'), sel.firstChild), sel.value = '';
+    const kd = h('select', {}), amount = moneyInp(r.amount || ''), date = dateInp({ value: r.date }), note = inp({ value: r.note }); const bx = boxSel(null, true); if (!BOXES().length) bx.value = '';
+    const KP = [['take', 'أخد من الورشة'], ['spend', 'صرف / حاسب'], ['return', 'رجّع للورشة']], KC = [['op_out', 'هو أخد مني (شغل / بضاعة)'], ['pay_in', 'هو دفعلي'], ['pay_out', 'أنا دفعتله'], ['op_in', 'أنا أخدت منه']];
+    const fillK = () => { const isP = sel.value.startsWith('p'); kd.innerHTML = ''; for (const [v, l] of (isP ? KP : KC)) kd.appendChild(h('option', { value: v }, l)); kd.value = (isP ? KP : KC).some(x => x[0] === r.kind) ? r.kind : ''; if (!kd.value) kd.insertBefore(h('option', { value: '' }, '— اختار —'), kd.firstChild), kd.value = ''; boxRow.style.display = isP && kd.value !== 'spend' || !isP && /^pay/.test(kd.value) ? '' : 'none'; };
+    const boxRow = fld('الخزنة / البنك', bx); sel.addEventListener('change', fillK); kd.addEventListener('change', fillK); fillK();
+    const say = () => { if (!window.speechSynthesis) return toast('الصوت مش شغال في المتصفح ده', 'err'); const nm = sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.replace(/^[^:]*:\s*/, '') : ''; const u = new SpeechSynthesisUtterance(nm + '، ' + (kd.selectedOptions[0] ? kd.selectedOptions[0].textContent : '') + '، ' + (toP(amount.value) ? toP(amount.value) / 100 : '') + ' جنيه' + (note.value ? '، ' + note.value : '')); u.lang = 'ar-EG'; speechSynthesis.cancel(); speechSynthesis.speak(u); };
+    out.appendChild(h('div', { class: 'card', style: { marginTop: '12px' } }, h('h3', {}, 'فهمت كده — راجع وبعدين سجّل'), r.ambiguous || !r.cands.length ? h('p', { class: 'small c-bad' }, !r.cands.length ? 'ماعرفتش الاسم، اختاره من القايمة' : 'في أكتر من اسم شبه بعض، اتأكد من الاسم') : null,
+      h('div', { class: 'fg' }, fld('مين', sel), fld('عمل إيه', kd), fld('المبلغ', amount), fld('التاريخ', date), boxRow, fld('على إيه / ملاحظات', note, { full: true })),
+      h('div', { class: 'row', style: { marginTop: '12px', flexWrap: 'wrap' } }, h('button', { class: 'btn', type: 'button', onclick: say }, '🔊 اسمع اللي فهمته'), h('div', { class: 'sp' }), busyBtn('سجّل', 'pri big', async () => {
+        const a = toP(amount.value); if (!sel.value) throw new Error('اختار الاسم'); if (!kd.value) throw new Error('اختار هو عمل إيه'); if (!a || Number.isNaN(a)) throw new Error('اكتب المبلغ'); if (!date.value) throw new Error('اكتب التاريخ صح'); const id = Number(sel.value.slice(1)), k = kd.value, bxv = bx.value ? Number(bx.value) : null;
+        if (sel.value[0] === 'p') await api('POST', '/api/pmoves', { partner: id, kind: k, amount: a, date: date.value, note: note.value, who: '', box: k === 'spend' ? null : bxv, src: 'voice' });
+        else if (k === 'op_out' || k === 'op_in') await api('POST', '/api/ops', { customer: id, date: date.value, items: [{ desc: note.value || (k === 'op_out' ? 'شغل' : 'حاجة'), qty: 1, price: a }], notes: 'اتسجلت بالصوت: ' + r.text, paid: 0, acct: 0, dir: k === 'op_out' ? 'out' : 'in' });
+        else await api('POST', '/api/payments', { customer: id, amount: a, date: date.value, op: null, acct: 0, dir: k === 'pay_in' ? 'in' : 'out', notes: (note.value ? note.value + ' — ' : '') + 'بالصوت', box: bxv });
+        m.close(); toast('تم التسجيل', 'ok'); await load(); render();
+      }))));
+  }
+  if (SR) {
+    mic.onclick = () => {
+      if (listening) { try { recog.stop(); } catch (e) { } return; }
+      try { recog = new SR(); } catch (e) { return toast('الميكروفون مش متاح', 'err'); } recog.lang = 'ar-EG'; recog.interimResults = true; recog.continuous = false; let fin = '';
+      recog.onstart = () => { listening = true; mic.textContent = '⏹ بسمعك… اضغط لما تخلص'; mic.classList.add('rec'); };
+      recog.onresult = e => { let t = ''; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript + ' '; ta.value = t.trim(); fin = t; };
+      recog.onerror = e => { listening = false; mic.textContent = '🎤 اضغط وتكلم'; mic.classList.remove('rec'); toast(e.error === 'not-allowed' ? 'لازم تسمح للمتصفح بالميكروفون' : e.error === 'no-speech' ? 'ماسمعتش حاجة، جرب تاني' : 'حصلت مشكلة في الصوت (' + e.error + ')', 'err'); };
+      recog.onend = () => { listening = false; mic.textContent = '🎤 اضغط وتكلم'; mic.classList.remove('rec'); if (ta.value.trim()) analyze(); };
+      try { recog.start(); } catch (e) { toast('الميكروفون مشغول، جرب تاني', 'err'); }
+    };
+  } else mic.onclick = () => ta.focus();
+  return m;
+}
+
 // ---------- السيولة ----------
 function boxDlg(b) {
   const name = inp({ value: b ? b.name : '', placeholder: 'مثال: الخزنة، بنك مصر، فودافون كاش' }); const kind = h('select', {}, h('option', { value: 'cash' }, 'كاش (خزنة / درج)'), h('option', { value: 'bank' }, 'بنك / محفظة')); kind.value = b ? b.kind : 'cash';
@@ -845,7 +988,8 @@ async function delMove(mv) { const r = await reasonDlg('حذف الحركة', fm
 function liq() {
   const bs = BOXES().filter(b => b.active !== false || boxBal(b) !== 0); const cash = bs.filter(b => b.kind !== 'bank').reduce((t, b) => t + boxBal(b), 0), bank = bs.filter(b => b.kind === 'bank').reduce((t, b) => t + boxBal(b), 0);
   const adv = WORKERS().reduce((t, w) => t + Math.max(0, advOut(w.id)), 0); const wk = wkEnd(today()); const wages = WORKERS().filter(w => w.active !== false && (!w.start || w.start <= wk) && !paidOf(w.id, wk)).reduce((t, w) => t + weekRow(w, wk).net, 0);
-  return { bs, cash, bank, adv, wages, due: TOT.due, credit: TOT.credit, total: cash + bank + TOT.due + adv - TOT.credit };
+  const par = PARTNERS().reduce((t, p) => t + pBal(p.id), 0);
+  return { bs, cash, bank, adv, par, wages, due: TOT.due, credit: TOT.credit, total: cash + bank + TOT.due + adv + par - TOT.credit };
 }
 let cashBox = 0, cashFrom = '', cashTo = '';
 function pageCash() {
@@ -860,7 +1004,7 @@ function pageCash() {
   const card = (label, v, sub, tone, icon, act) => kpi(label, M(v, v < 0 ? 'c-bad' : ''), sub, tone, icon, act, act ? 'التفاصيل' : null);
   return [h('div', { class: 'top' }, h('h1', {}, 'السيولة'), isMgr() ? h('button', { class: 'btn pri', onclick: () => boxDlg() }, ic('plus'), 'خزنة أو بنك') : null),
     h('div', { class: 'card liq-hero' }, h('div', { class: 'small' }, 'كل فلوسك (كاش + بنوك + اللي في السوق + سلف العمال − اللي علينا للعملاء)'), h('div', { class: 'lv' }, M(L.total)), h('div', { class: 'small' }, 'بعد قبض الأسبوع ده: ', M(L.total - L.wages))),
-    h('div', { class: 'grid g3 liq-grid', style: { margin: '16px 0' } }, card('الكاش', L.cash, L.bs.filter(b => b.kind !== 'bank').length + ' خزنة', 'ok', 'money'), card('البنوك والمحافظ', L.bank, L.bs.filter(b => b.kind === 'bank').length + ' حساب', 'sky', 'bank'), card('في السوق (على العملاء)', L.due, TOT.debtors ? TOT.debtors + ' عميل عليهم فلوس' : 'مفيش حد عليه', 'bad', 'due', () => go('#/customers?f=debt')), card('علينا للعملاء', L.credit, 'فلوس العملاء عندنا', 'amb', 'users'), card('سلف عند العمال', L.adv, 'لسه متسددتش', 'pri', 'team', () => go('#/workers')), card('أجور الأسبوع ده (لسه)', L.wages, weekLbl(wkEnd(today())), 'mut', 'pay', () => go('#/workers'))),
+    h('div', { class: 'grid g3 liq-grid', style: { margin: '16px 0' } }, card('الكاش', L.cash, L.bs.filter(b => b.kind !== 'bank').length + ' خزنة', 'ok', 'money'), card('البنوك والمحافظ', L.bank, L.bs.filter(b => b.kind === 'bank').length + ' حساب', 'sky', 'bank'), card('في السوق (على العملاء)', L.due, TOT.debtors ? TOT.debtors + ' عميل عليهم فلوس' : 'مفيش حد عليه', 'bad', 'due', () => go('#/customers?f=debt')), card('علينا للعملاء', L.credit, 'فلوس العملاء عندنا', 'amb', 'users'), card('سلف عند العمال', L.adv, 'لسه متسددتش', 'pri', 'team', () => go('#/workers')), PARTNERS().length ? card('عند الشركاء', L.par, L.par < 0 ? 'ليهم عند الورشة' : 'أخدوها من الورشة ولسه معاهم', 'amb', 'users', () => go('#/partners')) : null, card('أجور الأسبوع ده (لسه)', L.wages, weekLbl(wkEnd(today())), 'mut', 'pay', () => go('#/workers'))),
     BOXES().length ? h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h3', {}, 'الخزن والبنوك'), h('div', { class: 'list' }, BOXES().map(b => { const x = boxLines(b); return h('div', { class: 'it' }, h('div', { class: 'av' + (b.kind === 'bank' ? '' : ' pay') }, b.kind === 'bank' ? ic('bank') : ic('money')), h('div', { class: 'tx' }, h('b', {}, b.name + (b.active === false ? ' (موقوف)' : '')), h('span', { class: 'small mut' }, 'البداية ' + fm(x.open) + ' (' + dshow(b.since).slice(0, 5) + ') • ' + x.lines.length + ' حركة')), M(x.bal, x.bal < 0 ? 'c-bad' : ''), h('button', { class: 'btn sm hide-m', onclick: () => { cashBox = b.id; sel.value = String(b.id); draw(); box.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, 'الحركة'), isMgr() ? h('button', { class: 'btn sm ghost', title: 'تعديل', onclick: () => boxDlg(b) }, ic('edit')) : null); })),
       h('div', { class: 'row', style: { marginTop: '12px' } }, h('button', { class: 'btn bad', onclick: () => moveDlg('out') }, '− مصروف / سحب'), h('button', { class: 'btn ok', onclick: () => moveDlg('in') }, '＋ إيداع'), h('button', { class: 'btn', onclick: () => moveDlg('xfer') }, '⇄ تحويل'))) : h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h3', {}, 'ابدأ بالخزنة والبنوك'), h('p', { class: 'mut' }, isMgr() ? 'ضيف الخزنة وكل بنك أو محفظة، واكتب الفلوس اللي فيهم النهارده. بعد كده أي دفعة من عميل أو مصروف أو قبض عمال بيتحسب لوحده.' : 'المدير لسه مضافش الخزنة والبنوك.'), isMgr() ? h('button', { class: 'btn pri big', onclick: () => boxDlg() }, ic('plus'), 'إضافة الخزنة') : null),
     BOXES().length ? h('div', {}, h('div', { class: 'row filters', style: { marginBottom: '12px', alignItems: 'flex-end' } }, fld('المكان', sel), fld('من', f), fld('إلى', t), h('div', { class: 'sp' }), can('reports') ? repBtns(mk) : null), box) : null,
@@ -940,7 +1084,7 @@ function pageView() {
 // ================= التوجيه والإطار =================
 const go = hash => { if (location.hash === hash) render(); else location.hash = hash; };
 function route() { const raw = (location.hash || '#/').slice(1); const [p, qs] = raw.split('?'); const q = Object.fromEntries(new URLSearchParams(qs || '')); const parts = p.split('/').filter(Boolean); return { name: parts[0] || 'home', id: parts[1] ? Number(parts[1]) : null, q }; }
-const NAV = () => [['home', 'الرئيسية', 'home'], ['customers', 'العملاء', 'users'], ['ops', 'العمليات', 'ops'], ['pays', 'المدفوعات', 'pay'], ['late', 'المتأخرين', 'due'], canMoney() ? ['workers', 'العمال', 'team'] : null, canMoney() ? ['cash', 'السيولة', 'bank'] : null, can('reports') ? ['reports', 'التقارير', 'chart'] : null, isMgr() ? ['users', 'المستخدمون', 'users'] : null, isMgr() ? ['audit', 'سجل التعديلات', 'log'] : null, ['settings', 'الإعدادات', 'gear']].filter(Boolean);
+const NAV = () => [['home', 'الرئيسية', 'home'], ['customers', 'العملاء', 'users'], ['ops', 'العمليات', 'ops'], ['pays', 'المدفوعات', 'pay'], ['late', 'المتأخرين', 'due'], canMoney() ? ['workers', 'العمال', 'team'] : null, canMoney() ? ['cash', 'السيولة', 'bank'] : null, canMoney() ? ['partners', 'الشركاء', 'users'] : null, can('reports') ? ['reports', 'التقارير', 'chart'] : null, isMgr() ? ['users', 'المستخدمون', 'users'] : null, isMgr() ? ['audit', 'سجل التعديلات', 'log'] : null, ['settings', 'الإعدادات', 'gear']].filter(Boolean);
 let rendering = false, again = false;
 async function render() {
   if (rendering) { again = true; return; } rendering = true; again = false;
@@ -951,17 +1095,18 @@ async function render() {
     applyPriv();
     if (VIEW) { app.innerHTML = ''; app.appendChild(pageView()); app.dataset.route = 'view'; return; }
     let r = route(); if (r.name === 'new-op' || r.name === 'new-pay') { const k = r.name; history.replaceState(null, '', location.pathname + location.search + '#/'); r = route(); setTimeout(() => k === 'new-op' ? opDlg() : payDlg(), 50); } const cur = r.name === 'c' ? 'customers' : r.name === 'w' ? 'workers' : r.name;
-    const content = r.name === 'customers' ? pageCustomers(r.q) : r.name === 'c' ? pageCustomer(r.id) : r.name === 'ops' ? pageOps('ops') : r.name === 'pays' ? pageOps('pays') : r.name === 'reports' ? pageReports() : r.name === 'late' ? pageLate() : r.name === 'workers' ? pageWorkers(r.q) : r.name === 'w' ? pageWorker(r.id) : r.name === 'cash' ? pageCash() : r.name === 'users' && isMgr() ? pageUsers() : r.name === 'audit' && isMgr() ? pageAudit() : r.name === 'settings' ? pageSettings() : pageDash();
+    const content = r.name === 'customers' ? pageCustomers(r.q) : r.name === 'c' ? pageCustomer(r.id) : r.name === 'ops' ? pageOps('ops') : r.name === 'pays' ? pageOps('pays') : r.name === 'reports' ? pageReports() : r.name === 'late' ? pageLate() : r.name === 'workers' ? pageWorkers(r.q) : r.name === 'w' ? pageWorker(r.id) : r.name === 'cash' ? pageCash() : r.name === 'partners' ? pagePartners() : r.name === 'p' ? pagePartner(r.id) : r.name === 'users' && isMgr() ? pageUsers() : r.name === 'audit' && isMgr() ? pageAudit() : r.name === 'settings' ? pageSettings() : pageDash();
     const y = window.scrollY; const same = app.dataset.route === location.hash;
     const side = h('aside', { class: 'side' }, h('div', { class: 'brand' }, h('img', { src: 'icon.svg', alt: '' }), h('div', {}, D.settings.company || 'الورشة', h('small', {}, 'دفتر الحسابات'))), h('nav', { class: 'nav' }, NAV().map(([k, t, i]) => h('a', { href: '#/' + (k === 'home' ? '' : k), class: cur === k ? 'on' : '' }, ic(i), t))), h('button', { class: 'btn sm privside', onclick: togglePriv }, PRIV ? '🙈 إظهار المبالغ' : '👁️ إخفاء المبالغ'), canInstall() && !isIOS ? h('button', { class: 'btn sm', style: { margin: '8px 0', background: 'rgba(255,255,255,.12)', color: '#fff', borderColor: 'transparent' }, onclick: installApp }, '📲 ثبّت كتطبيق') : null, h('div', { class: 'who' }, h('b', {}, me().name), isMgr() ? 'مدير' : 'محاسب'));
     const mob = h('nav', { class: 'mob' }, h('a', { href: '#/', class: cur === 'home' ? 'on' : '' }, ic('home'), 'الرئيسية'), h('a', { href: '#/customers', class: cur === 'customers' ? 'on' : '' }, ic('users'), 'العملاء'), h('button', { class: 'plus', 'aria-label': 'تسجيل جديد', onclick: newChooser }, ic('plus')), h('a', { href: '#/ops', class: cur === 'ops' ? 'on' : '' }, ic('ops'), 'العمليات'), h('button', { onclick: () => { const m = modal({ title: 'المزيد', body: h('div', { class: 'grid', style: { gap: '8px' } }, NAV().filter(n => !['home', 'customers', 'ops'].includes(n[0])).map(([k, t, i]) => h('a', { class: 'btn big', href: '#/' + k, onclick: () => m.close(), style: { justifyContent: 'flex-start' } }, ic(i), t)), canInstall() ? h('button', { class: 'btn pri big', onclick: () => { m.close(); installApp(); } }, '📲 ثبّت التطبيق على الموبايل') : null, h('button', { class: 'btn bad big', onclick: () => { m.close(); logout(); } }, ic('out'), 'تسجيل الخروج')) }); } }, ic('more'), 'المزيد'));
-    app.innerHTML = ''; app.appendChild(h('div', { class: 'shell' + (r.name === 'home' ? ' is-dash' : '') }, side, h('main', { class: 'main' }, content), mob)); { const tp = app.querySelector('.main .dash-hero .dh-txt, .main .top'); if (tp) tp.appendChild(h('button', { class: 'privtop' + (PRIV ? ' on' : ''), title: PRIV ? 'إظهار المبالغ' : 'إخفاء المبالغ', 'aria-label': 'إخفاء المبالغ', onclick: togglePriv }, PRIV ? '🙈' : '👁️')); } app.dataset.route = location.hash;
+    app.innerHTML = ''; app.appendChild(h('div', { class: 'shell' + (r.name === 'home' ? ' is-dash' : '') }, side, h('main', { class: 'main' }, content), mob, canMoney() ? h('button', { class: 'mic-fab', type: 'button', 'aria-label': 'سجّل بالصوت', title: 'سجّل بالصوت', onclick: voiceDlg }, '🎤') : null)); { const tp = app.querySelector('.main .dash-hero .dh-txt, .main .top'); if (tp) tp.appendChild(h('button', { class: 'privtop' + (PRIV ? ' on' : ''), title: PRIV ? 'إظهار المبالغ' : 'إخفاء المبالغ', 'aria-label': 'إخفاء المبالغ', onclick: togglePriv }, PRIV ? '🙈' : '👁️')); } app.dataset.route = location.hash;
     window.scrollTo(0, same ? y : 0);
   } finally { rendering = false; if (again) setTimeout(render, 0); }
 }
 window.addEventListener('hashchange', render);
 // تحديث تلقائي لو حد تاني سجّل حاجة من جهاز تاني
 setInterval(async () => { if (!TOKEN || !D || document.hidden || openModals || document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; try { const v = await api('GET', '/api/ver'); if (v.ver !== D.ver) { await load(); render(); } } catch (e) { } }, 15000);
-window.__ledger = { tshow, get D() { return D; }, S: () => S, OPV: () => OPV, TOT: () => TOT, waPhone, today, dmyToIso, isoToDmy, stat, statement, custAccts, lateList, liq, boxLines, wkEnd, weekRow, wcalc, advOut, advSuggest, chartData, ACC: () => ACC };
+window.__api = api;
+window.__ledger = { tshow, voiceParse, findAmount, pBal, get D() { return D; }, S: () => S, OPV: () => OPV, TOT: () => TOT, waPhone, today, dmyToIso, isoToDmy, stat, statement, custAccts, lateList, liq, boxLines, wkEnd, weekRow, wcalc, advOut, advSuggest, chartData, ACC: () => ACC };
 render();
 })();
