@@ -237,3 +237,5 @@ tr.click{cursor:pointer}
 @keyframes micp{50%{opacity:.65}}
 @media (max-width:900px){.mic-fab{bottom:calc(84px + env(safe-area-inset-bottom));left:12px;width:54px;height:54px}}
 @media print{.mic-fab{display:none}}
+.rv td{background:#fffbeb}.rv{box-shadow:inset -4px 0 0 #f59e0b}.rvbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;border-color:#f59e0b;background:#fffbeb}
+.rv-op{border-color:#f59e0b!important;background:#fffbeb!important}

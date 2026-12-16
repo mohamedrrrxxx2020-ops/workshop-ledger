@@ -218,10 +218,10 @@ H['POST /api/ops'] = async (u, b) => {
   need(u, 'create'); let newCust = null; if (!b.customer && str(b.new_customer, 120)) newCust = stamp(u, { id: nid('customers'), name: str(b.new_customer, 120), phone: '', address: '', notes: '' }, true); const c = newCust || custOf(b.customer); const its = items(b.items, date(b.date)); const total = its.reduce((a, i) => a + i.total, 0);
   const paid = b.paid === '' || b.paid == null ? 0 : money(b.paid, 'المدفوع'); if (paid > total) throw new E('المدفوع أكبر من إجمالي العملية');
   const d = date(b.date); const acct = acctOf(b.acct), dir = opDir(b.dir);
-  const op = stamp(u, { id: nid('ops'), no: nid('op_no'), customer: c.id, acct, dir, date: d, items: its, total, notes: str(b.notes, 1000) }, true);
+  const op = stamp(u, { id: nid('ops'), no: nid('op_no'), customer: c.id, acct, dir, date: d, items: its, total, notes: str(b.notes, 1000) }, true); if (b.review) op.review = true;
   const tag = (acct ? ' [' + acctName(acct) + ']' : '') + (dir === 'in' ? ' (أنا أخدت منه)' : '');
   const ch = (newCust ? [{ t: 'customers', row: newCust }, aud(u, 'create', 'customers', newCust.id, 'إضافة عميل: ' + newCust.name)] : []).concat([{ t: 'ops', row: op }, aud(u, 'create', 'ops', op.id, 'عملية رقم ' + op.no + tag + ' للعميل ' + c.name + ' بقيمة ' + fm(total))]);
-  if (paid > 0) { const pd = dir === 'in' ? 'out' : 'in'; const box = optBox(b.box); const p = stamp(u, { id: nid('payments'), no: nid('pay_no'), customer: c.id, acct, dir: pd, op: op.id, date: d, amount: paid, notes: 'مدفوع مع العملية ' + op.no, box, method: box && T.boxes.get(box).kind === 'bank' ? 'transfer' : 'cash' }, true); ch.push({ t: 'payments', row: p }, aud(u, 'create', 'payments', p.id, (pd === 'out' ? 'دفعة ' + fm(paid) + ' مني لـ ' : 'دفعة ' + fm(paid) + ' من ') + c.name + ' مع العملية ' + op.no + tag)); }
+  if (paid > 0) { const pd = dir === 'in' ? 'out' : 'in'; const box = optBox(b.box); const p = stamp(u, { id: nid('payments'), no: nid('pay_no'), customer: c.id, acct, dir: pd, op: op.id, date: d, amount: paid, notes: 'مدفوع مع العملية ' + op.no, box, method: box && T.boxes.get(box).kind === 'bank' ? 'transfer' : 'cash' }, true); if (b.review) p.review = true; ch.push({ t: 'payments', row: p }, aud(u, 'create', 'payments', p.id, (pd === 'out' ? 'دفعة ' + fm(paid) + ' مني لـ ' : 'دفعة ' + fm(paid) + ' من ') + c.name + ' مع العملية ' + op.no + tag)); }
   await commit(ch); return { id: op.id, no: op.no, customer: c.id };
 };
 H['PUT /api/ops/:id'] = async (u, b, req, id) => {
@@ -230,9 +230,11 @@ H['PUT /api/ops/:id'] = async (u, b, req, id) => {
   if (total < lp) throw new E('إجمالي العملية أقل من المدفوع عليها (' + fm(lp) + '). عدّل الدفعة أولًا');
   const patch = { date: date(b.date), items: its, total, notes: str(b.notes, 1000) };
   if (b.dir !== undefined || b.acct !== undefined) { const nd = b.dir !== undefined ? opDir(b.dir) : (o.dir || 'out'), na = b.acct !== undefined ? acctOf(b.acct, (o.acct || 0) === (Number(b.acct) || 0)) : (o.acct || 0); if ((nd !== (o.dir || 'out') || na !== (o.acct || 0)) && lp > 0) throw new E('العملية عليها دفعات، مينفعش تغيّر الحساب أو الاتجاه. عدّل الدفعات الأول'); patch.dir = nd; patch.acct = na; }
-  const row = stamp(u, Object.assign({}, o, patch));
+  const row = stamp(u, Object.assign({}, o, patch)); delete row.review;
   await commit([{ t: 'ops', row }, aud(u, 'update', 'ops', o.id, 'تعديل العملية ' + o.no + (o.total !== total ? ': الإجمالي من ' + fm(o.total) + ' إلى ' + fm(total) : ''), { reason: str(b.reason, 300), before: { date: o.date, total: o.total, items: o.items }, after: { date: row.date, total, items: its } })]); return { id: o.id };
 };
+H['POST /api/reviewed'] = async (u, b) => { need(u, 'edit'); const t = b.t === 'payments' ? 'payments' : 'ops'; const r = T[t].get(Number(b.id)); if (!live(r)) throw new E('غير موجود'); if (!r.review) return { ok: true };
+  const row = stamp(u, Object.assign({}, r)); delete row.review; await commit([{ t, row }, aud(u, 'update', t, r.id, 'تمت مراجعة ' + (t === 'ops' ? 'العملية ' : 'الدفعة ') + r.no + ' (كانت مسجّلة بالصوت)')]); return { ok: true }; };
 H['POST /api/ops/:id/delete'] = async (u, b, req, id) => {
   need(u, 'delete'); const o = T.ops.get(Number(id)); if (!live(o)) throw new E('العملية غير موجودة');
   const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف (يظهر في سجل التعديلات)');
@@ -252,14 +254,14 @@ function payBody(u, b, self) {
   return { customer: c.id, op, acct, dir, amount, date: date(b.date), notes: str(b.notes, 500), method, box, cname: c.name };
 }
 H['POST /api/payments'] = async (u, b) => {
-  need(u, 'create'); const v = payBody(u, b, null); const cname = v.cname; delete v.cname;
+  need(u, 'create'); const v = payBody(u, b, null); const cname = v.cname; delete v.cname; if (b.review) v.review = true;
   const row = stamp(u, Object.assign({ id: nid('payments'), no: nid('pay_no') }, v), true);
   await commit([{ t: 'payments', row }, aud(u, 'create', 'payments', row.id, (row.dir === 'out' ? 'دفعة ' + fm(row.amount) + ' مني لـ ' : 'دفعة ' + fm(row.amount) + ' من ') + cname + (row.acct ? ' [' + acctName(row.acct) + ']' : ''))]); return { id: row.id, no: row.no };
 };
 H['PUT /api/payments/:id'] = async (u, b, req, id) => {
   need(u, 'edit'); const p = T.payments.get(Number(id)); if (!live(p)) throw new E('الدفعة غير موجودة');
   const v = payBody(u, Object.assign({}, b, { customer: p.customer }), p); delete v.cname;
-  const row = stamp(u, Object.assign({}, p, v));
+  const row = stamp(u, Object.assign({}, p, v)); delete row.review;
   await commit([{ t: 'payments', row }, aud(u, 'update', 'payments', p.id, 'تعديل الدفعة ' + p.no + (p.amount !== row.amount ? ': من ' + fm(p.amount) + ' إلى ' + fm(row.amount) : ''), { reason: str(b.reason, 300), before: { amount: p.amount, date: p.date, op: p.op }, after: { amount: row.amount, date: row.date, op: row.op } })]); return { id: p.id };
 };
 H['POST /api/payments/:id/delete'] = async (u, b, req, id) => {
