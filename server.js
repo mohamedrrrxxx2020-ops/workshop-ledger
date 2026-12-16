@@ -6,7 +6,8 @@ const PORT = Number(process.env.PORT || 8080);
 const PUB = fs.existsSync(path.join(__dirname, 'public', 'index.html')) ? path.join(__dirname, 'public') : __dirname;   // يعمل سواء الملفات في public/ أو بجوار السيرفر
 const STATIC = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg', '/manifest.webmanifest': 'manifest.webmanifest', '/sw.js': 'sw.js', '/icon-192.png': 'icon-192.png', '/icon-512.png': 'icon-512.png', '/icon-maskable-512.png': 'icon-maskable-512.png', '/apple-touch-icon.png': 'apple-touch-icon.png' };
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
-const TABLES = ['users', 'customers', 'ops', 'payments', 'audit', 'acct_types'];
+const TABLES = ['users', 'customers', 'ops', 'payments', 'audit', 'acct_types', 'workers', 'wlog', 'payrolls', 'boxes', 'moves'];
+const MONEY_T = ['workers', 'wlog', 'payrolls', 'boxes', 'moves'];
 const SNAP_KEEP = 30, SNAP_EVERY = 24 * 3600 * 1000;
 
 // ---------------- التخزين ----------------
@@ -184,7 +185,9 @@ H['POST /api/login'] = async (u0, b, req) => {
 };
 H['GET /api/data'] = async u => {
   const users = all('users').map(x => ({ id: x.id, name: x.name, role: x.role, active: x.active }));
-  return { ver: meta.ver, today: today(), settings: meta.settings, me: pubUser(u), users, customers: all('customers'), ops: all('ops'), payments: all('payments'), acct_types: all('acct_types').filter(t => !t.deleted) };
+  const out = { ver: meta.ver, today: today(), settings: meta.settings, me: pubUser(u), users, customers: all('customers'), ops: all('ops'), payments: all('payments'), acct_types: all('acct_types').filter(t => !t.deleted) };
+  if (canMoney(u)) { for (const t of MONEY_T) out[t] = all(t).filter(live); } else out.boxes = all('boxes').filter(live).map(b => ({ id: b.id, name: b.name, kind: b.kind, active: b.active }));
+  return out;
 };
 H['GET /api/ver'] = async () => ({ ver: meta.ver });
 
@@ -213,7 +216,7 @@ H['POST /api/ops'] = async (u, b) => {
   const op = stamp(u, { id: nid('ops'), no: nid('op_no'), customer: c.id, acct, dir, date: d, items: its, total, notes: str(b.notes, 1000) }, true);
   const tag = (acct ? ' [' + acctName(acct) + ']' : '') + (dir === 'in' ? ' (أنا أخدت منه)' : '');
   const ch = (newCust ? [{ t: 'customers', row: newCust }, aud(u, 'create', 'customers', newCust.id, 'إضافة عميل: ' + newCust.name)] : []).concat([{ t: 'ops', row: op }, aud(u, 'create', 'ops', op.id, 'عملية رقم ' + op.no + tag + ' للعميل ' + c.name + ' بقيمة ' + fm(total))]);
-  if (paid > 0) { const pd = dir === 'in' ? 'out' : 'in'; const p = stamp(u, { id: nid('payments'), no: nid('pay_no'), customer: c.id, acct, dir: pd, op: op.id, date: d, amount: paid, notes: 'مدفوع مع العملية ' + op.no }, true); ch.push({ t: 'payments', row: p }, aud(u, 'create', 'payments', p.id, (pd === 'out' ? 'دفعة ' + fm(paid) + ' مني لـ ' : 'دفعة ' + fm(paid) + ' من ') + c.name + ' مع العملية ' + op.no + tag)); }
+  if (paid > 0) { const pd = dir === 'in' ? 'out' : 'in'; const box = optBox(b.box); const p = stamp(u, { id: nid('payments'), no: nid('pay_no'), customer: c.id, acct, dir: pd, op: op.id, date: d, amount: paid, notes: 'مدفوع مع العملية ' + op.no, box, method: box && T.boxes.get(box).kind === 'bank' ? 'transfer' : 'cash' }, true); ch.push({ t: 'payments', row: p }, aud(u, 'create', 'payments', p.id, (pd === 'out' ? 'دفعة ' + fm(paid) + ' مني لـ ' : 'دفعة ' + fm(paid) + ' من ') + c.name + ' مع العملية ' + op.no + tag)); }
   await commit(ch); return { id: op.id, no: op.no, customer: c.id };
 };
 H['PUT /api/ops/:id'] = async (u, b, req, id) => {
@@ -240,7 +243,8 @@ function payBody(u, b, self) {
   let op = b.op ? Number(b.op) : null; let acct, dir;
   if (op) { const o = T.ops.get(op); if (!live(o) || o.customer !== c.id) throw new E('العملية غير صحيحة'); acct = o.acct || 0; dir = (o.dir || 'out') === 'in' ? 'out' : 'in'; const rem = o.total - linkedPaid(op, self && self.id); if (amount > rem) throw new E('المبلغ أكبر من الباقي على العملية ' + o.no + ' (' + fm(rem) + '). اختار «على الحساب» لو دفع زيادة'); }
   if (!op) { acct = acctOf(b.acct !== undefined ? b.acct : (self ? self.acct : 0), self && (self.acct || 0) === (Number(b.acct) || 0)); dir = payDir(b.dir !== undefined ? b.dir : (self ? self.dir : 'in')); }
-  return { customer: c.id, op, acct, dir, amount, date: date(b.date), notes: str(b.notes, 500), method: b.method === 'transfer' ? 'transfer' : 'cash', cname: c.name };
+  const box = optBox(b.box, self ? self.box : null); const method = box ? (T.boxes.get(box).kind === 'bank' ? 'transfer' : 'cash') : b.method === 'transfer' ? 'transfer' : b.method === undefined && self ? self.method || 'cash' : 'cash';
+  return { customer: c.id, op, acct, dir, amount, date: date(b.date), notes: str(b.notes, 500), method, box, cname: c.name };
 }
 H['POST /api/payments'] = async (u, b) => {
   need(u, 'create'); const v = payBody(u, b, null); const cname = v.cname; delete v.cname;
@@ -264,17 +268,97 @@ H['POST /api/accts'] = async (u, b) => { if (u.role !== 'manager') throw new E('
 H['PUT /api/accts/:id'] = async (u, b, req, id) => { if (u.role !== 'manager') throw new E('للمدير فقط', 403); const t = T.acct_types.get(Number(id)); if (!t || t.deleted) throw new E('غير موجود'); const name = str(b.name, 40) || t.name; if (name === 'الشغل' || all('acct_types').some(x => !x.deleted && x.id !== t.id && x.name === name)) throw new E('الاسم ده موجود'); const row = stamp(u, Object.assign({}, t, { name, active: b.active !== false })); await commit([{ t: 'acct_types', row }, aud(u, 'update', 'acct_types', t.id, 'تعديل نوع الحساب: ' + t.name + (name !== t.name ? ' ← ' + name : '') + (row.active ? '' : ' (موقوف)'))]); return { ok: true }; };
 // ---- المستخدمون والإعدادات (المدير فقط) ----
 const mgr = u => { if (!isMgr(u)) throw new E('هذه الصفحة للمدير فقط', 403); };
+// ================= العمال والسيولة =================
+// الأسبوع: من الخميس للأربع (6 أيام شغل، الجمعة إجازة)، والقبض يوم الأربع
+const canMoney = u => isMgr(u) || !!(u && u.can_money);
+const needMoney = u => { if (!canMoney(u)) throw new E('العمال والسيولة للمدير أو اللي المدير يسمحله', 403); };
+const addD = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const dow = d => new Date(d + 'T00:00:00Z').getUTCDay();
+const wkEnd = d => addD(d, (3 - dow(d) + 7) % 7);
+const WDAYS = 6;
+const workerOf = id => { const w = T.workers.get(Number(id)); if (!live(w)) throw new E('العامل غير موجود'); return w; };
+const boxOf = (id, allowInactive) => { const b = T.boxes.get(Number(id)); if (!live(b) || (!allowInactive && b.active === false)) throw new E('الخزنة / البنك غير موجود'); return b; };
+const optBox = (v, cur) => v === undefined ? (cur || null) : (v === null || v === '' || v === 0 || v === '0') ? null : boxOf(v, Number(v) === cur).id;
+const advOut = (wid, exceptLog, exceptPr) => { let t = 0; for (const l of all('wlog')) if (live(l) && l.worker === wid && l.id !== exceptLog) { if (l.kind === 'advance') t += l.amount; else if (l.kind === 'repay') t -= l.amount; } for (const p of all('payrolls')) if (live(p) && p.worker === wid && p.id !== exceptPr) t -= p.adv || 0; return t; };
+const paidWeek = (wid, week) => all('payrolls').find(p => live(p) && p.worker === wid && p.week === week);
+const wname = w => w.name;
+const WK = { absent: 'غياب', bonus: 'زيادة', deduct: 'خصم', advance: 'سلفة', repay: 'رد سلفة' };
+
+H['POST /api/workers'] = async (u, b) => { needMoney(u); need(u, 'create'); const name = str(b.name, 80); if (!name) throw new E('اكتب اسم العامل'); if (all('workers').some(w => live(w) && w.name === name)) throw new E('في عامل بنفس الاسم'); const wage = money(b.wage, 'الأجر'); if (!wage) throw new E('اكتب أجر الأسبوع');
+  const row = stamp(u, { id: nid('workers'), name, phone: str(b.phone, 40), wage, start: b.start ? date(b.start) : today(), notes: str(b.notes, 500), active: true }, true);
+  await commit([{ t: 'workers', row }, aud(u, 'create', 'workers', row.id, 'إضافة عامل: ' + name + ' بأجر ' + fm(wage) + ' في الأسبوع')]); return { id: row.id }; };
+H['PUT /api/workers/:id'] = async (u, b, req, id) => { needMoney(u); need(u, 'edit'); const w = workerOf(id); const name = str(b.name, 80) || w.name; if (all('workers').some(x => live(x) && x.id !== w.id && x.name === name)) throw new E('في عامل بنفس الاسم'); const wage = b.wage === undefined ? w.wage : money(b.wage, 'الأجر'); if (!wage) throw new E('اكتب أجر الأسبوع');
+  const row = stamp(u, Object.assign({}, w, { name, phone: b.phone === undefined ? w.phone : str(b.phone, 40), wage, start: b.start ? date(b.start) : w.start, notes: b.notes === undefined ? w.notes : str(b.notes, 500), active: b.active !== false }));
+  await commit([{ t: 'workers', row }, aud(u, 'update', 'workers', w.id, 'تعديل العامل ' + name + (wage !== w.wage ? ': الأجر من ' + fm(w.wage) + ' إلى ' + fm(wage) : '') + (w.active !== false && !row.active ? ' (ساب الشغل)' : !w.active && row.active ? ' (رجع الشغل)' : ''))]); return { id: w.id }; };
+H['POST /api/workers/:id/delete'] = async (u, b, req, id) => { needMoney(u); need(u, 'delete'); const w = workerOf(id); if (all('wlog').some(l => live(l) && l.worker === w.id) || all('payrolls').some(p => live(p) && p.worker === w.id)) throw new E('العامل ليه سجلات. خليه «ساب الشغل» بدل الحذف'); const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف');
+  await commit([{ t: 'workers', row: stamp(u, Object.assign({}, w, { deleted: true, del_reason: reason, del_at: nowIso(), del_by: u.id })) }, aud(u, 'delete', 'workers', w.id, 'حذف العامل: ' + w.name, { reason })]); return { ok: true }; };
+
+function wlogBody(b) {
+  const w = workerOf(b.worker); const kind = WK[b.kind] ? b.kind : null; if (!kind) throw new E('نوع الحركة غير صحيح'); const d = date(b.date); const row = { worker: w.id, kind, date: d, note: str(b.note, 300) };
+  if (kind === 'absent') { const days = Number(b.days || 1); if (!(days > 0) || days > WDAYS || Math.round(days * 2) !== days * 2) throw new E('عدد أيام الغياب غير صحيح (يوم أو نص يوم)'); if (dow(d) === 5) throw new E('الجمعة إجازة أصلًا'); row.days = days; row.week = wkEnd(d); }
+  else { row.amount = money(b.amount, WK[kind]); if (!row.amount) throw new E('اكتب المبلغ'); }
+  if (kind === 'bonus' || kind === 'deduct') row.week = wkEnd(d);
+  if (kind === 'advance') { row.per_week = b.per_week ? money(b.per_week, 'القسط') : 0; row.box = optBox(b.box); }
+  if (kind === 'repay') row.box = optBox(b.box);
+  if (row.week && paidWeek(w.id, row.week)) throw new E('أسبوع ' + w.name + ' اللي بيخلص ' + row.week.split('-').reverse().join('/') + ' اتقبض خلاص. امسح القبض الأول لو عايز تعدّل');
+  return { w, row };
+}
+H['POST /api/wlog'] = async (u, b) => { needMoney(u); need(u, 'create'); const { w, row } = wlogBody(b);
+  if (row.kind === 'absent' && all('wlog').some(l => live(l) && l.worker === w.id && l.kind === 'absent' && l.date === row.date)) throw new E('الغياب ده متسجل قبل كده لنفس اليوم');
+  if (row.kind === 'repay' && row.amount > advOut(w.id)) throw new E('المبلغ أكبر من باقي السلفة (' + fm(advOut(w.id)) + ')');
+  const r = stamp(u, Object.assign({ id: nid('wlog') }, row), true);
+  await commit([{ t: 'wlog', row: r }, aud(u, 'create', 'wlog', r.id, WK[r.kind] + ' — ' + w.name + (r.kind === 'absent' ? ': ' + r.days + ' يوم بتاريخ ' + r.date : ': ' + fm(r.amount)))]); return { id: r.id }; };
+H['POST /api/wlog/:id/delete'] = async (u, b, req, id) => { needMoney(u); need(u, 'delete'); const l = T.wlog.get(Number(id)); if (!live(l)) throw new E('الحركة غير موجودة'); const w = T.workers.get(l.worker);
+  if (l.week && paidWeek(l.worker, l.week)) throw new E('الأسبوع ده اتقبض. امسح القبض الأول');
+  if (l.kind === 'advance' && advOut(l.worker, l.id) < 0) throw new E('السلفة دي اتخصم منها. امسح القبض أو رد السلفة الأول');
+  const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف');
+  await commit([{ t: 'wlog', row: stamp(u, Object.assign({}, l, { deleted: true, del_reason: reason, del_at: nowIso(), del_by: u.id })) }, aud(u, 'delete', 'wlog', l.id, 'حذف ' + WK[l.kind] + ' — ' + (w ? w.name : '') + (l.amount ? ': ' + fm(l.amount) : ': ' + l.days + ' يوم ' + l.date), { reason })]); return { ok: true }; };
+
+// حساب أسبوع عامل (نفس الحساب في الواجهة)
+function weekCalc(w, week) {
+  const logs = all('wlog').filter(l => live(l) && l.worker === w.id && l.week === week);
+  const absent = logs.filter(l => l.kind === 'absent').reduce((a, l) => a + l.days, 0);
+  const bonus = logs.filter(l => l.kind === 'bonus').reduce((a, l) => a + l.amount, 0), deduct = logs.filter(l => l.kind === 'deduct').reduce((a, l) => a + l.amount, 0);
+  const absAmt = Math.round(w.wage * Math.min(absent, WDAYS) / WDAYS);
+  return { wage: w.wage, absent, abs_amt: absAmt, bonus, deduct, gross: w.wage - absAmt + bonus - deduct };
+}
+H['POST /api/payrolls'] = async (u, b) => { needMoney(u); need(u, 'create'); const week = date(b.week); if (dow(week) !== 3) throw new E('أسبوع القبض لازم يخلص يوم أربع'); if (addD(week, -6) > today()) throw new E('الأسبوع ده لسه مبدأش');
+  const pd = date(b.date || today()); const box = optBox(b.box); if (!Array.isArray(b.lines) || !b.lines.length) throw new E('اختار عامل واحد على الأقل');
+  const ch = []; const seen = new Set(); let tot = 0;
+  for (const ln of b.lines) { const w = workerOf(ln.worker); if (seen.has(w.id)) continue; seen.add(w.id); if (paidWeek(w.id, week)) throw new E(w.name + ' اتقبض الأسبوع ده قبل كده');
+    const c = weekCalc(w, week); const adv = ln.adv ? money(ln.adv, 'قسط السلفة') : 0; const out = advOut(w.id); if (adv > out) throw new E('قسط السلفة لـ ' + w.name + ' أكبر من الباقي عليه (' + fm(out) + ')');
+    const net = c.gross - adv; if (net < 0) throw new E('صافي ' + w.name + ' بالسالب. قلّل قسط السلفة أو الخصم');
+    const row = stamp(u, Object.assign({ id: nid('payrolls'), worker: w.id, week, date: pd, box }, c, { adv, net, note: str(ln.note, 300) }), true); tot += net;
+    ch.push({ t: 'payrolls', row }, aud(u, 'create', 'payrolls', row.id, 'قبض ' + w.name + ' أسبوع ' + week + ': صافي ' + fm(net) + (adv ? ' (اتخصم سلفة ' + fm(adv) + ')' : ''))); }
+  await commit(ch); return { ok: true, total: tot, n: seen.size }; };
+H['POST /api/payrolls/:id/delete'] = async (u, b, req, id) => { needMoney(u); need(u, 'delete'); const p = T.payrolls.get(Number(id)); if (!live(p)) throw new E('القبض غير موجود'); const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف'); const w = T.workers.get(p.worker);
+  await commit([{ t: 'payrolls', row: stamp(u, Object.assign({}, p, { deleted: true, del_reason: reason, del_at: nowIso(), del_by: u.id })) }, aud(u, 'delete', 'payrolls', p.id, 'إلغاء قبض ' + (w ? w.name : '') + ' أسبوع ' + p.week + ' (' + fm(p.net) + ')', { reason })]); return { ok: true }; };
+
+// الخزن والبنوك
+H['POST /api/boxes'] = async (u, b) => { mgr(u); const name = str(b.name, 60); if (!name) throw new E('اكتب الاسم (مثال: الخزنة، بنك مصر)'); if (all('boxes').some(x => live(x) && x.name === name)) throw new E('الاسم ده موجود');
+  const row = stamp(u, { id: nid('boxes'), name, kind: b.kind === 'bank' ? 'bank' : 'cash', opening: b.opening === '' || b.opening == null ? 0 : money(b.opening, 'الرصيد'), neg: !!b.neg, since: date(b.since), active: true }, true);
+  await commit([{ t: 'boxes', row }, aud(u, 'create', 'boxes', row.id, 'إضافة ' + (row.kind === 'bank' ? 'بنك' : 'خزنة') + ': ' + name + ' برصيد ' + (row.neg ? '-' : '') + fm(row.opening) + ' من ' + row.since)]); return { id: row.id }; };
+H['PUT /api/boxes/:id'] = async (u, b, req, id) => { mgr(u); const x = boxOf(id, true); const name = str(b.name, 60) || x.name; if (all('boxes').some(y => live(y) && y.id !== x.id && y.name === name)) throw new E('الاسم ده موجود');
+  const row = stamp(u, Object.assign({}, x, { name, kind: b.kind === undefined ? x.kind : b.kind === 'bank' ? 'bank' : 'cash', opening: b.opening === undefined ? x.opening : money(b.opening || 0, 'الرصيد'), neg: b.neg === undefined ? x.neg : !!b.neg, since: b.since ? date(b.since) : x.since, active: b.active !== false }));
+  await commit([{ t: 'boxes', row }, aud(u, 'update', 'boxes', x.id, 'تعديل ' + name + (row.opening !== x.opening || row.since !== x.since || !!row.neg !== !!x.neg ? ': رصيد البداية من ' + (x.neg ? '-' : '') + fm(x.opening) + ' إلى ' + (row.neg ? '-' : '') + fm(row.opening) + ' من ' + row.since : '') + (row.active ? '' : ' (موقوف)'))]); return { ok: true }; };
+H['POST /api/moves'] = async (u, b) => { needMoney(u); need(u, 'create'); const kind = ['in', 'out', 'xfer'].includes(b.kind) ? b.kind : null; if (!kind) throw new E('نوع الحركة غير صحيح'); const bx = boxOf(b.box); const amount = money(b.amount, 'المبلغ'); if (!amount) throw new E('اكتب المبلغ');
+  const row = { id: nid('moves'), kind, box: bx.id, amount, date: date(b.date), note: str(b.note, 300) };
+  if (kind === 'xfer') { const to = boxOf(b.to); if (to.id === bx.id) throw new E('اختار مكان تاني للتحويل'); row.to = to.id; } else if (!row.note) throw new E(kind === 'out' ? 'اكتب المصروف ده كان على إيه' : 'اكتب الفلوس دي جت منين');
+  stamp(u, row, true); const lbl = kind === 'xfer' ? 'تحويل ' + fm(amount) + ' من ' + bx.name + ' إلى ' + T.boxes.get(row.to).name : (kind === 'in' ? 'إيداع ' : 'مصروف ') + fm(amount) + ' — ' + bx.name + ': ' + row.note;
+  await commit([{ t: 'moves', row }, aud(u, 'create', 'moves', row.id, lbl)]); return { id: row.id }; };
+H['POST /api/moves/:id/delete'] = async (u, b, req, id) => { needMoney(u); need(u, 'delete'); const m = T.moves.get(Number(id)); if (!live(m)) throw new E('الحركة غير موجودة'); const reason = str(b.reason, 300); if (!reason) throw new E('اكتب سبب الحذف');
+  await commit([{ t: 'moves', row: stamp(u, Object.assign({}, m, { deleted: true, del_reason: reason, del_at: nowIso(), del_by: u.id })) }, aud(u, 'delete', 'moves', m.id, 'حذف حركة خزنة ' + fm(m.amount) + (m.note ? ': ' + m.note : ''), { reason })]); return { ok: true }; };
 H['GET /api/users'] = async u => { mgr(u); return { users: all('users').map(pubUser) }; };
 H['POST /api/users'] = async (u, b) => {
   mgr(u); const un = str(b.username, 40).toLowerCase(); if (!/^[a-z0-9_.\-]{3,40}$/.test(un)) throw new E('اسم الدخول بالإنجليزي 3 أحرف فأكثر (حروف وأرقام)');
   if (all('users').some(x => x.username === un)) throw new E('اسم الدخول مستخدم من قبل'); if (!str(b.name)) throw new E('اكتب اسم الشخص');
   const pr = pwProblem(b.password, un); if (pr) throw new E(pr); const salt = crypto.randomBytes(16).toString('hex');
-  const row = stamp(u, { id: nid('users'), name: str(b.name, 80), username: un, role: b.role === 'manager' ? 'manager' : 'accountant', salt, hash: await pbkdf(b.password, salt), active: true, can_edit: b.can_edit !== false, can_delete: !!b.can_delete, can_reports: b.can_reports !== false, pwv: 1 }, true);
+  const row = stamp(u, { id: nid('users'), name: str(b.name, 80), username: un, role: b.role === 'manager' ? 'manager' : 'accountant', salt, hash: await pbkdf(b.password, salt), active: true, can_edit: b.can_edit !== false, can_delete: !!b.can_delete, can_reports: b.can_reports !== false, can_money: !!b.can_money, pwv: 1 }, true);
   await commit([{ t: 'users', row }, aud(u, 'create', 'users', row.id, 'إضافة مستخدم: ' + row.name + ' (' + (row.role === 'manager' ? 'مدير' : 'محاسب') + ')')]); return { id: row.id };
 };
 H['PUT /api/users/:id'] = async (u, b, req, id) => {
   mgr(u); const x = T.users.get(Number(id)); if (!x) throw new E('المستخدم غير موجود');
-  const row = Object.assign({}, x, { name: str(b.name, 80) || x.name, role: b.role === 'manager' ? 'manager' : 'accountant', active: b.active !== false, can_edit: b.can_edit !== false, can_delete: !!b.can_delete, can_reports: b.can_reports !== false });
+  const row = Object.assign({}, x, { name: str(b.name, 80) || x.name, role: b.role === 'manager' ? 'manager' : 'accountant', active: b.active !== false, can_edit: b.can_edit !== false, can_delete: !!b.can_delete, can_reports: b.can_reports !== false, can_money: !!b.can_money });
   if (x.id === u.id && (row.role !== 'manager' || !row.active)) throw new E('لا يمكنك إلغاء صلاحية المدير أو إيقاف حسابك أنت');
   if (b.password) { const pr = pwProblem(b.password, x.username); if (pr) throw new E(pr); row.salt = crypto.randomBytes(16).toString('hex'); row.hash = await pbkdf(b.password, row.salt); row.pwv = (x.pwv || 1) + 1; }
   if (!row.active) row.pwv = (row.pwv || 1) + 1;
@@ -294,7 +378,7 @@ H['GET /api/backups/:id'] = async (u, b, req, id) => { mgr(u); const s = await p
 H['GET /api/backup'] = async u => { mgr(u); return dataSnapshot(); };
 H['POST /api/restore'] = async (u, b) => {
   mgr(u); const d = b && b.data; if (!d || d.app !== 'workshop-ledger' || !d.rows) throw new E('الملف ليس نسخة احتياطية من هذا النظام');
-  const pick = ['customers', 'ops', 'payments'].concat(Array.isArray(d.rows.acct_types) ? ['acct_types'] : []); for (const t of pick) if (!Array.isArray(d.rows[t]) || d.rows[t].some(r => !r || !Number.isInteger(r.id))) throw new E('ملف النسخة تالف');
+  const pick = ['customers', 'ops', 'payments'].concat(['acct_types'].concat(MONEY_T).filter(t => Array.isArray(d.rows[t]))); for (const t of pick) if (!Array.isArray(d.rows[t]) || d.rows[t].some(r => !r || !Number.isInteger(r.id))) throw new E('ملف النسخة تالف');
   await takeSnapshot('قبل الاستعادة');
   await persist.replaceRows(pick, d.rows);
   for (const t of pick) { T[t].clear(); for (const r of d.rows[t]) T[t].set(r.id, r); meta.seq[t] = Math.max(meta.seq[t] || 0, ...d.rows[t].map(r => r.id), 0); }

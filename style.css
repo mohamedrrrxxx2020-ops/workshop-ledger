@@ -218,3 +218,15 @@ tr.click{cursor:pointer}
   .tabs button{padding:10px 10px}
 }
 @media (max-width:420px){.g4{grid-template-columns:1fr 1fr;gap:10px}.kpi .v{font-size:1.15rem}.kpi .l{font-size:.8rem}}
+/* ===== العمال والسيولة ===== */
+.t-mut .ic{background:#f1f5f9;color:#475569}
+.wkbar{align-items:center;gap:10px;flex-wrap:wrap}.wkbar .wk-t{flex:1;text-align:center;min-width:180px}.wkbar .wk-t b{font-size:1.05rem}.wkbar-card{padding:12px 14px}
+.days{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.day{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 6px;border:1.5px solid var(--line);border-radius:14px;background:#fff;cursor:pointer;font:inherit;min-height:74px}
+.day i{font-style:normal;font-size:.8rem;color:var(--mut)}.day.on{background:var(--bad-s);border-color:var(--bad);color:var(--bad)}.day.on i{color:var(--bad);font-weight:700}
+.day.half{background:var(--amb-s);border-color:var(--amb);color:var(--amb)}.day.half i{color:var(--amb);font-weight:700}
+.day.ex{background:#f8fafc;opacity:.75;cursor:default}.day.ex i{color:var(--bad)}.day:disabled{cursor:default}
+.liq-hero{background:linear-gradient(135deg,#1e1b4b,#4338ca);color:#fff;text-align:center;padding:22px 16px}.liq-hero .small{color:#c7d2fe}.liq-hero .lv{font-size:2.2rem;font-weight:800;margin:6px 0}.liq-hero .money{color:#fff}
+.liq-strip{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin-top:16px;color:inherit}.liq-strip .ls-i{display:flex;flex-direction:column;min-width:0}.liq-strip .ls-i .money{font-weight:700;font-size:1.1rem}.liq-strip .tot .money{color:var(--pri);font-size:1.25rem}.liq-strip .go{margin-right:auto;color:var(--pri)}
+@media(max-width:700px){.liq-strip{display:grid;grid-template-columns:1fr 1fr}.liq-strip .go{grid-column:1/-1;margin:0}.wkbar .wk-t{order:-1;flex-basis:100%}.liq-hero .lv{font-size:1.8rem}}
+@media(max-width:700px){.liq-grid{grid-template-columns:1fr 1fr!important;gap:10px}.liq-grid .kpi .v{font-size:1.25rem}}
