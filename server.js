@@ -201,6 +201,11 @@ H['PUT /api/customers/:id'] = async (u, b, req, id) => {
   const row = stamp(u, Object.assign({}, c, { name, phone: str(b.phone, 40), address: str(b.address, 200), notes: str(b.notes, 1000) }));
   await commit([{ t: 'customers', row }, aud(u, 'update', 'customers', c.id, 'تعديل بيانات العميل: ' + name, { before: { name: c.name, phone: c.phone, address: c.address }, after: { name, phone: row.phone, address: row.address } })]); return { id: c.id };
 };
+H['POST /api/customers/:id/accts'] = async (u, b, req, id) => { need(u, 'create'); const c = custOf(id); const a = acctOf(b.acct); if (!a) throw new E('اختار نوع الحساب'); const cur = Array.isArray(c.accts) ? c.accts : [];
+  if (b.remove) { if (all('ops').some(o => live(o) && o.customer === c.id && (o.acct || 0) === a) || all('payments').some(p => live(p) && p.customer === c.id && (p.acct || 0) === a)) throw new E('الحساب ده فيه عمليات أو دفعات، مينفعش يتشال'); if (!cur.includes(a)) return { ok: true };
+    const row = stamp(u, Object.assign({}, c, { accts: cur.filter(x => x !== a) })); await commit([{ t: 'customers', row }, aud(u, 'update', 'customers', c.id, 'شيل حساب ' + acctName(a) + ' من العميل ' + c.name)]); return { ok: true }; }
+  if (cur.includes(a)) return { ok: true };
+  const row = stamp(u, Object.assign({}, c, { accts: cur.concat(a) })); await commit([{ t: 'customers', row }, aud(u, 'update', 'customers', c.id, 'فتح حساب ' + acctName(a) + ' للعميل ' + c.name)]); return { ok: true }; };
 H['POST /api/customers/:id/delete'] = async (u, b, req, id) => {
   need(u, 'delete'); const c = custOf(id);
   if (all('ops').some(o => live(o) && o.customer === c.id) || all('payments').some(p => live(p) && p.customer === c.id)) throw new E('العميل له عمليات أو دفعات. احذفها أولًا، أو اترك العميل كما هو');
